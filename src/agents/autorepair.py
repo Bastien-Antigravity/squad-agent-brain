@@ -64,7 +64,37 @@ _OPEN_INCIDENT_STATUSES = frozenset({
     "VERIFICATION_FAILED",
     "DIRTY_WORKTREE_BLOCKED",
 })
-_BLOCKED_PATCH_FILES = frozenset({"version.txt", ".env", "docker-compose.yaml", "docker-compose.yml"})
+_BLOCKED_PATCH_FILES = frozenset({
+    "version.txt",
+    ".env",
+    "docker-compose.yaml",
+    "docker-compose.yml",
+    "agents.md",
+    "ai-context.md",
+    "contributing.md",
+    "license",
+    "go.mod",
+    "go.sum",
+    "go.work",
+    "go.work.sum",
+    "cargo.toml",
+    "cargo.lock",
+    "pyproject.toml",
+    "poetry.lock",
+    "uv.lock",
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "makefile",
+    "dockerfile",
+    ".dockerignore",
+    ".gitignore",
+    "standalone.yaml",
+    "native.yaml",
+    "workspaces.yaml",
+})
+_BLOCKED_PATCH_DIRS = frozenset({".git", ".github", ".cargo", ".agents"})
 _TIER_NAMES = {
     1: "Tier 1: Port / Lock Contention",
     2: "Tier 2: Configuration / Symlink Drift",
@@ -207,13 +237,21 @@ def validate_proposed_diff(diff_text: str, git_root: Path, service_dir: Path) ->
         if not rel_str or rel_path.is_absolute() or ".." in rel_path.parts:
             return False, f"Unsafe patch path '{rel_str}'.", []
         name_lower = rel_path.name.lower()
+        parts_lower = {part.lower() for part in rel_path.parts}
         if (
-            ".git" in rel_path.parts
+            (parts_lower & _BLOCKED_PATCH_DIRS)
             or name_lower in _BLOCKED_PATCH_FILES
-            or name_lower.endswith((".pem", ".key", ".sql"))
+            or name_lower.endswith((".pem", ".key", ".sql", ".crt"))
             or name_lower.startswith(".env")
+            or name_lower.startswith("dockerfile")
+            or (name_lower.startswith("requirements") and name_lower.endswith(".txt"))
         ):
             return False, f"Protected file '{rel_str}' cannot be auto-patched.", []
+        cur_check = resolved_git
+        for part in rel_path.parts:
+            cur_check = cur_check / part
+            if cur_check.is_symlink():
+                return False, f"Protected symlink '{rel_str}' cannot be auto-patched.", []
         try:
             abs_target = (resolved_git / rel_path).resolve()
             abs_target.relative_to(resolved_service)
@@ -588,6 +626,12 @@ class AutoRepairCoordinator:
         if self.pool:
             upsert_fleet_incident(self.pool, self.logger, record)
 
+    async def _remember_incident_async(self, record: Dict[str, Any]) -> None:
+        self._index_incident_memory(record)
+        if self.pool is not None:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, upsert_fleet_incident, self.pool, self.logger, dict(record))
+
     def _resolve_service_repo(self, service_name: str) -> Optional[Path]:
         if not service_name:
             return None
@@ -927,7 +971,7 @@ class AutoRepairCoordinator:
             if existing.get("status") in _OPEN_INCIDENT_STATUSES:
                 existing["occurrence_count"] = int(existing.get("occurrence_count", 1)) + int(payload.get("occurrence_count", 1))
                 self._metrics["coalesced"] += 1
-                self._remember_incident(existing)
+                await self._remember_incident_async(existing)
                 if self.on_incident_change:
                     self.on_incident_change()
                 return existing
@@ -956,7 +1000,7 @@ class AutoRepairCoordinator:
                 "action_taken": "Frozen: manual review required.",
                 "occurrence_count": int(payload.get("occurrence_count", 1)),
             }
-            self._remember_incident(record)
+            await self._remember_incident_async(record)
             await self._notify_operator("CRITICAL", record)
             return record
 
@@ -1004,7 +1048,7 @@ class AutoRepairCoordinator:
             "occurrence_count": int(payload.get("occurrence_count", 1)),
         }
 
-        self._remember_incident(record)
+        await self._remember_incident_async(record)
 
         can_auto_execute = self.capabilities.auto_apply and (tier in (1, 2, 3) or verified)
         if can_auto_execute:
@@ -1032,7 +1076,7 @@ class AutoRepairCoordinator:
         if frozen:
             record["status"] = "FROZEN"
             record["action_taken"] = f"Circuit breaker tripped ({strikes} strikes/120s); restart aborted."
-            self._remember_incident(record)
+            await self._remember_incident_async(record)
             await self._notify_operator("CRITICAL", record)
             return False, record
 
@@ -1042,7 +1086,7 @@ class AutoRepairCoordinator:
             if not deps_ok:
                 record["status"] = "UPSTREAM_BLOCKED"
                 record["action_taken"] = f"Deferred restart per Tier 3 invariant: {dep_msg}"
-                self._remember_incident(record)
+                await self._remember_incident_async(record)
                 return False, record
 
         has_patch = bool(record.get("proposed_patch"))
@@ -1050,7 +1094,7 @@ class AutoRepairCoordinator:
             if not self.capabilities.workspace_writable or not self.capabilities.git_available:
                 record["status"] = "PROPOSAL_ONLY"
                 record["action_taken"] = "Cannot apply diff in read-only or git-less environment."
-                self._remember_incident(record)
+                await self._remember_incident_async(record)
                 return False, record
 
             repo_dir = self._resolve_service_repo(service_name)
@@ -1062,7 +1106,7 @@ class AutoRepairCoordinator:
             if not diff_ok:
                 record["status"] = "VERIFICATION_FAILED"
                 record["action_taken"] = f"Patch safety gate rejected diff: {diff_reason}"
-                self._remember_incident(record)
+                await self._remember_incident_async(record)
                 return False, record
 
             dirty_check = await loop.run_in_executor(
@@ -1078,7 +1122,7 @@ class AutoRepairCoordinator:
             if dirty_check.stdout.strip():
                 record["status"] = "DIRTY_WORKTREE_BLOCKED"
                 record["action_taken"] = f"Aborted apply: uncommitted local changes detected in {', '.join(target_files)}"
-                self._remember_incident(record)
+                await self._remember_incident_async(record)
                 return False, record
 
             verified, verify_out = await loop.run_in_executor(
@@ -1093,7 +1137,7 @@ class AutoRepairCoordinator:
             if not verified:
                 record["status"] = "VERIFICATION_FAILED"
                 record["action_taken"] = "Patch aborted: isolated worktree verification failed."
-                self._remember_incident(record)
+                await self._remember_incident_async(record)
                 return False, record
 
             ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
@@ -1113,7 +1157,7 @@ class AutoRepairCoordinator:
             if apply_res.returncode != 0:
                 record["status"] = "APPLY_FAILED"
                 record["action_taken"] = f"git apply failed: {apply_res.stdout.strip()}"
-                self._remember_incident(record)
+                await self._remember_incident_async(record)
                 return False, record
 
         restarted, restart_msg = await loop.run_in_executor(None, self._trigger_watchdog_restart, service_name)
@@ -1125,7 +1169,7 @@ class AutoRepairCoordinator:
         else:
             record["status"] = "RESTART_PENDING"
         record["action_taken"] = f"Watchdog restart ({'ok' if restarted else 'deferred'}): {restart_msg}"
-        self._remember_incident(record)
+        await self._remember_incident_async(record)
         self._append_audit_log(record)
 
         if self.on_incident_change:
@@ -1138,7 +1182,7 @@ class AutoRepairCoordinator:
             return False, {"error": f"Incident '{incident_id}' not found"}
         record["status"] = "REJECTED"
         record["action_taken"] = reason or "Rejected by operator."
-        self._remember_incident(record)
+        await self._remember_incident_async(record)
         if self.on_incident_change:
             self.on_incident_change()
         return True, record
@@ -1150,7 +1194,7 @@ class AutoRepairCoordinator:
             return False, {"error": f"Incident '{incident_id}' not found"}
         record["status"] = "RESOLVED"
         record["action_taken"] = note or "Marked resolved by operator."
-        self._remember_incident(record)
+        await self._remember_incident_async(record)
         if self.on_incident_change:
             self.on_incident_change()
         return True, record

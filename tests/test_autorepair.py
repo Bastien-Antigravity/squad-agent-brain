@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -532,6 +533,94 @@ class TestIncidentRESTRoutes(unittest.TestCase):
                 res_unfreeze = client.post("/api/v1/squad/autorepair/unfreeze", json={"service_name": "log_server"})
                 self.assertEqual(res_unfreeze.status_code, 200)
                 self.assertTrue(res_unfreeze.json()["was_frozen"])
+
+
+class TestPhase2AutoRepairGuardrailsAndAsyncDB(unittest.TestCase):
+    def test_validate_proposed_diff_blocks_manifests_workflows_governance_and_symlinks(self):
+        with tempfile.TemporaryDirectory(prefix="autorepair_guard_") as tmp:
+            root = Path(tmp).resolve()
+            svc_dir = root / "demo-service"
+            (svc_dir / "app").mkdir(parents=True)
+            (svc_dir / "app" / "calc.py").write_text("def f(): return 1\n", encoding="utf-8")
+            (svc_dir / "app" / "link.py").symlink_to(svc_dir / "app" / "calc.py")
+
+            blocked_targets = [
+                "demo-service/go.mod",
+                "demo-service/Cargo.toml",
+                "demo-service/requirements.txt",
+                "demo-service/requirements-dev.txt",
+                "demo-service/Makefile",
+                "demo-service/AGENTS.md",
+                "demo-service/standalone.yaml",
+                "demo-service/.github/workflows/ci.yml",
+                "demo-service/app/link.py",
+            ]
+            for rel in blocked_targets:
+                diff = (
+                    f"--- a/{rel}\n"
+                    f"+++ b/{rel}\n"
+                    "@@ -1,1 +1,1 @@\n"
+                    "-old\n"
+                    "+new\n"
+                )
+                ok, reason, _ = validate_proposed_diff(diff, root, svc_dir)
+                self.assertFalse(ok, f"Expected protected path {rel} to be rejected")
+                self.assertIn("Protected", reason)
+
+            allowed_diff = (
+                "--- a/demo-service/app/calc.py\n"
+                "+++ b/demo-service/app/calc.py\n"
+                "@@ -1,1 +1,1 @@\n"
+                "-def f(): return 1\n"
+                "+def f(): return 2\n"
+            )
+            ok, reason, files = validate_proposed_diff(allowed_diff, root, svc_dir)
+            self.assertTrue(ok, f"Expected normal source edit allowed, got {reason}")
+            self.assertEqual(files, ["demo-service/app/calc.py"])
+
+    def test_remember_incident_async_offloads_upsert_to_worker_thread(self):
+        async def _run() -> None:
+            cfg = _make_config(autorepair_enabled=True)
+            coord = AutoRepairCoordinator(
+                config=cfg,
+                logger=MagicMock(),
+                pg_pool=MagicMock(),
+                event_bus=MagicMock(),
+                notif_client=AsyncMock(),
+            )
+
+            main_tid = threading.get_ident()
+            seen_tids = []
+
+            def _fake_upsert(pool, logger, record):
+                seen_tids.append(threading.get_ident())
+
+            with patch("src.agents.autorepair.upsert_fleet_incident", side_effect=_fake_upsert):
+                with patch("src.agents.autorepair.query_recent_fleet_errors", return_value=[]):
+                    with patch.object(coord, "_run_rca", new=AsyncMock(return_value={
+                        "root_cause": "transient error",
+                        "proposed_diff": "",
+                        "target_relpath": "",
+                        "action_hint": "review",
+                    })):
+                        rec = await coord.handle_incident({
+                            "incident_id": "inc-async-db-1",
+                            "brain_id": "obsidian-brain",
+                            "service_name": "demo_svc",
+                            "filename": "app.py",
+                            "line_number": "10",
+                            "level_str": "ERROR",
+                            "message": "something failed",
+                        })
+                        self.assertEqual(rec["incident_id"], "inc-async-db-1")
+                        ok, resolved = await coord.resolve_incident("inc-async-db-1", note="ok")
+                        self.assertTrue(ok)
+                        self.assertEqual(resolved["status"], "RESOLVED")
+
+            self.assertEqual(len(seen_tids), 2)
+            self.assertTrue(all(tid != main_tid for tid in seen_tids))
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":
