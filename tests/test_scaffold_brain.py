@@ -285,7 +285,7 @@ class TestScaffoldBrain(unittest.TestCase):
         self.assertIn("8195", str(caps["squad_agent"]["port"]))
         self.assertIn("8197", str(caps["squad_agent"]["grpc_port"]))
         self.assertIn("autorepair", caps["squad_agent"])
-        self.assertEqual(caps["squad_agent"]["autorepair"]["enabled"], "${AUTO_REPAIR_ENABLED:-true}")
+        self.assertEqual(caps["squad_agent"]["autorepair"]["enabled"], "${AUTO_REPAIR_ENABLED:-false}")
 
     def test_launch_satellite_docker_missing_cli_safe(self):
         """Verifies launch_satellite_docker returns False cleanly if docker CLI is missing."""

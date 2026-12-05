@@ -82,6 +82,7 @@ _OFFLINE_CLI_COMMANDS = frozenset({
     "debloat_audit",
     "ensure_frontmatter",
     "eval_agent",
+    "fleet_commander",
     "mission_help",
     "persona_extractor",
     "check_coherence",

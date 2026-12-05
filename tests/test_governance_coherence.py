@@ -66,10 +66,12 @@ class TestEcosystemGovernanceCoherence(unittest.IsolatedAsyncioTestCase):
 
     def test_port_allocation_matrix_ssot_parity(self) -> None:
         """native.yaml, AI-CONTEXT.md, and CANONICAL_PORTS must stay 100% synchronized without phantom 8080."""
-        native_yaml = (self.workspace_root / "docker-deployment" / "modes" / "local" / "config" / "native.yaml").read_text(
-            encoding="utf-8"
-        )
-        ai_context = (self.workspace_root / "AI-CONTEXT.md").read_text(encoding="utf-8")
+        native_path = self.workspace_root / "docker-deployment" / "modes" / "local" / "config" / "native.yaml"
+        ai_context_path = self.workspace_root / "AI-CONTEXT.md"
+        if not native_path.is_file() or not ai_context_path.is_file():
+            self.skipTest("Cross-repo workspace SSoT files not checked out in single-repo Zone-1 CI")
+        native_yaml = native_path.read_text(encoding="utf-8")
+        ai_context = ai_context_path.read_text(encoding="utf-8")
 
         yaml_ports = set()
         for m in re.findall(r"(?:port|rest_port|grpc_port|http_port)\s*:\s*[\"']?\$\{[A-Z0-9_]+:(\d+)\}", native_yaml):
@@ -82,6 +84,8 @@ class TestEcosystemGovernanceCoherence(unittest.IsolatedAsyncioTestCase):
 
     def test_all_23_compiled_runtime_skills_coherent(self) -> None:
         """All 23 compiled SKILL.md personas must match 07-Core-KMS Role-Prompts."""
+        if not (self.vault_root / "07-Core-KMS" / "Role-Prompts").is_dir():
+            self.skipTest("07-Core-KMS Role-Prompts not checked out in single-repo Zone-1 CI")
         proc = subprocess.run(
             [sys.executable, str(self.squad_root / "main.py"), "check-coherence"],
             capture_output=True,
@@ -92,13 +96,14 @@ class TestEcosystemGovernanceCoherence(unittest.IsolatedAsyncioTestCase):
 
     def test_canonical_rule_alignment_across_docs(self) -> None:
         """AGENTS.md, Global-Architecture-Rules.md, and Naming Conventions must agree on zero M/I Hungarian prefixes & Python f-strings."""
-        root_agents = (self.workspace_root / "AGENTS.md").read_text(encoding="utf-8")
-        global_rules = (
-            self.vault_root / "03-Tech-Stack" / "02-Project-Architecture" / "Global-Architecture-Rules.md"
-        ).read_text(encoding="utf-8")
-        naming_rules = (
-            self.vault_root / "03-Tech-Stack" / "03-Project-Coding" / "01-General-Naming-Conventions.md"
-        ).read_text(encoding="utf-8")
+        root_agents_path = self.workspace_root / "AGENTS.md"
+        global_rules_path = self.vault_root / "03-Tech-Stack" / "02-Project-Architecture" / "Global-Architecture-Rules.md"
+        naming_rules_path = self.vault_root / "03-Tech-Stack" / "03-Project-Coding" / "01-General-Naming-Conventions.md"
+        if not root_agents_path.is_file() or not global_rules_path.is_file() or not naming_rules_path.is_file():
+            self.skipTest("Cross-repo workspace docs not checked out in single-repo Zone-1 CI")
+        root_agents = root_agents_path.read_text(encoding="utf-8")
+        global_rules = global_rules_path.read_text(encoding="utf-8")
+        naming_rules = naming_rules_path.read_text(encoding="utf-8")
 
         self.assertIn('self.logger.info(f"{self.Name} : {msg}")', root_agents)
         self.assertIn("no `M` or `I` prefixes", root_agents)

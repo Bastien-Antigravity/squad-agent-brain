@@ -12,18 +12,21 @@ DATA FLOW:
 3. Coordinates multi-repo status audits, atomic sync, vault submodule synchronization, and pushes.
 
 KEY PARAMETERS:
-- action: 'status', 'sync', 'vault-sync', or 'push'. Defaults to 'status'.
+- action: 'status', 'sync', 'sync-deps', 'vault-sync', or 'push'. Defaults to 'status'.
 - repo: Target a specific repository or active workspaces.
 - is_fleet: Explicitly target all repositories.
 - message: Standardized commit message.
 - tag: Optional Git release tag.
+- skip_dep_sync: Skip automatic Go/Rust lockfile sync and standalone build checks.
 - dry_run: Simulate operations without modifying repositories.
 """
 
 from argparse import ArgumentParser as argparseArgumentParser
 from json import load as jsonLoad
+from os import environ as osEnviron
 from os.path import join as osPathJoin
 from pathlib import Path as pathlibPath
+from re import findall as reFindall, match as reMatch
 from shlex import split as shlexSplit
 from subprocess import CalledProcessError as subprocessCalledProcessError, run as subprocessRun
 from sys import executable as sysExecutable, exit as sysExit
@@ -42,6 +45,33 @@ except ImportError:
     except ImportError:
         Sovereignty = None
 
+# Canonical Topological Push Tiers (Providers before Consumers)
+TOPOLOGICAL_TIERS: typeDict[str, int] = {
+    "05-Fleet-Operation": 0,
+    "safe-socket": 0,
+    "distributed-config": 1,
+    "flexible-logger": 2,
+    "universal-logger": 2,
+    "microservice-toolbox": 2,
+    "config-server": 3,
+    "notif-server": 3,
+    "log-server": 3,
+    "tele-remote": 3,
+    "watchdog-agent": 3,
+    "web-interface": 3,
+    "08-Squad-Agent": 3,
+    "09-RAG-Engine": 3,
+    "10-Agent-Factory": 3,
+    "docker-deployment": 3,
+    "01-Strategic-Nexus": 3,
+    "02-Business-BDD": 3,
+    "03-Tech-Stack": 3,
+    "04-Rapid-Prototyping": 3,
+    "07-Core-KMS": 3,
+    "obsidian-brain": 3,
+    "sandbox-testing": 4,
+}
+
 
 # -----------------------------------------------------------------------------------------------
 
@@ -59,11 +89,13 @@ class FleetCommander:
         commit_msg: typeOptional[str] = None,
         tag: typeOptional[str] = None,
         allow_tag_mismatch: bool = False,
+        skip_dep_sync: bool = False,
     ) -> None:
         self.config = config
         self.logger = logger or get_logger(self.Name)
         self.base_path: str = base_path
         self.dry_run: bool = dry_run
+        self.skip_dep_sync: bool = skip_dep_sync
         self.engine = Sovereignty(workspace_root=pathlibPath(self.base_path)) if Sovereignty else None
         self.excluded_repos = set()
 
@@ -74,6 +106,7 @@ class FleetCommander:
         self.inventory_path = self.vault_root / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
         self.repo_name_to_path: typeDict[str, str] = {}
         all_repos = self._load_inventory()
+        self.all_inventory_repos: typeList[str] = list(all_repos)
 
         if target_repo:
             if target_repo.lower() in ["active", "active-workspaces", "workspaces"]:
@@ -99,6 +132,9 @@ class FleetCommander:
             ]
             self.repos = matched if matched else all_repos
             self.single_mode = False
+
+        if not self.single_mode:
+            self.repos = self._sort_repos_topologically(repos=self.repos)
 
         self.commit_msg: str = commit_msg or "chore(fleet): standardized fleet operation"
         self.tag: typeOptional[str] = tag
@@ -150,7 +186,24 @@ class FleetCommander:
     def _step(self, repo: str, action: str) -> None:
         print(f"    {repo.ljust(35)} | {action}...")
 
-    def _run_command(self, cmd: typeUnion[str, typeList[str]], cwd: str) -> typeTuple[str, typeOptional[str]]:
+    def _sort_repos_topologically(self, *, repos: typeList[str]) -> typeList[str]:
+        """Orders repositories by dependency tier (libraries before microservices before sandbox-testing)."""
+        return sorted(
+            repos,
+            key=lambda rel: (
+                TOPOLOGICAL_TIERS.get(pathlibPath(rel).name, 3),
+                pathlibPath(rel).name,
+            ),
+        )
+
+    # -----------------------------------------------------------------------------------------------
+
+    def _run_command(
+        self,
+        cmd: typeUnion[str, typeList[str]],
+        cwd: str,
+        env: typeOptional[typeDict[str, str]] = None,
+    ) -> typeTuple[str, typeOptional[str]]:
         """
         Executes a command without shell interpolation and returns (stdout, error).
         Any non-zero exit code guarantees a non-empty error string (never None).
@@ -158,7 +211,7 @@ class FleetCommander:
         try:
             cmd_list = shlexSplit(cmd) if isinstance(cmd, str) else list(cmd)
             result = subprocessRun(
-                cmd_list, cwd=cwd, shell=False,
+                cmd_list, cwd=cwd, env=env, shell=False,
                 capture_output=True, text=True, check=True
             )
             return result.stdout.strip(), None
@@ -290,22 +343,23 @@ class FleetCommander:
     # -----------------------------------------------------------------------------------------------
 
     def execute_fleet_status(self) -> None:
-        """Audits git status, active branch, and working tree purity across repos."""
-        print("\n" + "=" * 80)
-        print(f"  {'Repository':<30} | {'Branch':<15} | {'Status':<10} | {'Clean':<6}")
-        print("=" * 80)
+        """Audits git status, active branch, and working tree purity across repos in topological order."""
+        print("\n" + "=" * 90)
+        print(f"  {'Tier':<6} | {'Repository':<30} | {'Branch':<15} | {'Status':<10} | {'Clean':<6}")
+        print("=" * 90)
 
         for repo in self.repos:
             repo_path_str = osPathJoin(self.base_path, repo)
             repo_path = pathlibPath(repo_path_str)
             repo_name = repo_path.name
+            tier = TOPOLOGICAL_TIERS.get(repo_name, 3)
 
             if not repo_path.exists():
-                print(f"  {repo_name:<30} | {'N/A':<15} | {'MISSING':<10} | ❌")
+                print(f"  T{tier:<5} | {repo_name:<30} | {'N/A':<15} | {'MISSING':<10} | ❌")
                 continue
 
             if not (repo_path / ".git").exists():
-                print(f"  {repo_name:<30} | {'N/A':<15} | {'NO GIT':<10} | ❌")
+                print(f"  T{tier:<5} | {repo_name:<30} | {'N/A':<15} | {'NO GIT':<10} | ❌")
                 continue
 
             # Detect branch
@@ -319,9 +373,9 @@ class FleetCommander:
             clean_str = "✅" if is_clean else "❌"
             status_str = "OK" if branch == "develop" else "DRIFT"
 
-            print(f"  {repo_name:<30} | {branch:<15} | {status_str:<10} | {clean_str}")
+            print(f"  T{tier:<5} | {repo_name:<30} | {branch:<15} | {status_str:<10} | {clean_str}")
 
-        print("=" * 80 + "\n")
+        print("=" * 90 + "\n")
 
     # -----------------------------------------------------------------------------------------------
     # COMMAND 2: SYNC
@@ -481,7 +535,274 @@ class FleetCommander:
             self._log("✨ Vault is already up-to-date.", "info")
 
     # -----------------------------------------------------------------------------------------------
-    # COMMAND 4: PUSH (With Full Compliance Audits)
+    # COMMAND 4: TOPOLOGICAL DEPENDENCY SYNC (Option A Lockfile Sync + Standalone Gate)
+    # -----------------------------------------------------------------------------------------------
+
+    def _collect_upstream_develop_shas(self) -> typeDict[str, typeTuple[str, str, bool]]:
+        """
+        Collects (head_sha, origin_develop_sha, has_unpushed_or_dirty) for all inventory repos.
+        Used to enforce topological push ordering and synchronize downstream lockfiles.
+        """
+        shas: typeDict[str, typeTuple[str, str, bool]] = {}
+        for repo_name, rel_path in self.repo_name_to_path.items():
+            repo_dir = pathlibPath(osPathJoin(self.base_path, rel_path))
+            if not (repo_dir / ".git").exists():
+                continue
+            head_sha, head_err = self._run_command(["git", "rev-parse", "HEAD"], str(repo_dir))
+            if head_err or not head_sha:
+                continue
+            remote_sha, rem_err = self._run_command(["git", "rev-parse", "origin/develop"], str(repo_dir))
+            if rem_err or not remote_sha:
+                remote_sha = head_sha
+            status_out, _ = self._run_command(["git", "status", "--porcelain"], str(repo_dir))
+            has_unpushed = (head_sha != remote_sha) or bool(status_out.strip())
+            shas[repo_name] = (head_sha, remote_sha, has_unpushed)
+        return shas
+
+    # -----------------------------------------------------------------------------------------------
+
+    def _find_repo_manifests(self, *, repo_path: pathlibPath, filename: str) -> typeList[pathlibPath]:
+        """Finds manifest files up to depth 3 while ignoring scratch, integration, and archive trees."""
+        skip_parts = {".git", ".venv", "venv", "target", "build", "node_modules", "archive", "integration"}
+        matches: typeList[pathlibPath] = []
+        for candidate in repo_path.rglob(filename):
+            rel = candidate.relative_to(repo_path)
+            if len(rel.parts) > 4:
+                continue
+            if any(part in skip_parts for part in rel.parts[:-1]):
+                continue
+            matches.append(candidate)
+        return sorted(matches)
+
+    # -----------------------------------------------------------------------------------------------
+
+    def _sync_repo_go_manifests(
+        self,
+        *,
+        repo_path: pathlibPath,
+        repo_name: str,
+        upstream_shas: typeDict[str, typeTuple[str, str, bool]],
+    ) -> bool:
+        """Synchronizes stale Bastien-Antigravity go.mod pins and verifies GOWORK=off build."""
+        go_mods = self._find_repo_manifests(repo_path=repo_path, filename="go.mod")
+        if not go_mods:
+            return True
+
+        go_env = dict(osEnviron)
+        go_env["GOWORK"] = "off"
+        go_env.setdefault("GOPRIVATE", "github.com/Bastien-Antigravity/*")
+
+        for go_mod in go_mods:
+            mod_dir = go_mod.parent
+            try:
+                content = go_mod.read_text(encoding="utf-8")
+            except OSError as e:
+                self._log(f"[{repo_name}] Failed to read {go_mod}: {e}", "error")
+                return False
+
+            stale_deps: typeList[typeTuple[str, str, str]] = []
+            for raw_line in content.splitlines():
+                stripped = raw_line.strip()
+                if not stripped or stripped.startswith("module ") or stripped.startswith("//"):
+                    continue
+                if stripped.startswith("require "):
+                    stripped = stripped[8:].strip()
+                match = reMatch(
+                    r"^github\.com/Bastien-Antigravity/([A-Za-z0-9._-]+)(?:/[^\s]+)?\s+([^\s]+)",
+                    stripped,
+                )
+                if not match:
+                    continue
+                dep_repo = match.group(1)
+                dep_ver = match.group(2)
+                if dep_repo not in upstream_shas or dep_repo == repo_name:
+                    continue
+
+                _, remote_sha, has_unpushed = upstream_shas[dep_repo]
+                if self.single_mode and has_unpushed:
+                    self._log(
+                        f"[{repo_name}] Upstream library '{dep_repo}' has unpushed commits or local edits. "
+                        f"Push '{dep_repo}' first or run '--fleet' topological push.",
+                        "error",
+                    )
+                    return False
+
+                short_sha = remote_sha[:12]
+                if short_sha not in dep_ver:
+                    stale_deps.append((dep_repo, dep_ver, remote_sha))
+
+            bumped = False
+            for dep_repo, dep_ver, remote_sha in stale_deps:
+                if self.dry_run:
+                    self._step(
+                        repo_name,
+                        f"[DRY RUN] Would bump {mod_dir.name}/go.mod: {dep_repo} ({dep_ver}) -> {remote_sha[:12]}",
+                    )
+                    continue
+                self._step(repo_name, f"Syncing {mod_dir.name}/go.mod: {dep_repo} -> {remote_sha[:12]}")
+                _, get_err = self._run_command(
+                    ["go", "get", f"github.com/Bastien-Antigravity/{dep_repo}@{remote_sha}"],
+                    str(mod_dir),
+                    env=go_env,
+                )
+                if get_err:
+                    self._log(f"[{repo_name}] go get {dep_repo}@{remote_sha[:12]} failed: {get_err}", "error")
+                    return False
+                bumped = True
+
+            if bumped and not self.dry_run:
+                _, tidy_err = self._run_command(["go", "mod", "tidy"], str(mod_dir), env=go_env)
+                if tidy_err:
+                    self._log(f"[{repo_name}] go mod tidy failed in {mod_dir}: {tidy_err}", "error")
+                    return False
+
+            if self.dry_run and stale_deps:
+                self._step(
+                    repo_name,
+                    f"[DRY RUN] Standalone GOWORK=off build deferred in {mod_dir.name} (run sync-deps first)",
+                )
+                continue
+
+            if repo_name == "microservice-toolbox" and mod_dir == repo_path:
+                build_cmd = ["go", "build", "./go/..."]
+            else:
+                build_cmd = ["go", "build", "./..."]
+
+            self._step(repo_name, f"Verifying standalone Go build ({mod_dir.name})")
+            _, build_err = self._run_command(build_cmd, str(mod_dir), env=go_env)
+            if build_err:
+                self._log(f"[{repo_name}] Standalone GOWORK=off build failed in {mod_dir}: {build_err}", "error")
+                return False
+
+            if repo_name == "sandbox-testing" and mod_dir.name == "go":
+                self._step(repo_name, "Verifying standalone scenario compilation")
+                _, test_err = self._run_command(
+                    ["go", "test", "-c", "-o", "/dev/null", "."],
+                    str(mod_dir),
+                    env=go_env,
+                )
+                if test_err:
+                    self._log(f"[{repo_name}] Scenario test compile failed: {test_err}", "error")
+                    return False
+
+        return True
+
+    # -----------------------------------------------------------------------------------------------
+
+    def _sync_repo_rust_lockfiles(
+        self,
+        *,
+        repo_path: pathlibPath,
+        repo_name: str,
+        upstream_shas: typeDict[str, typeTuple[str, str, bool]],
+    ) -> bool:
+        """Synchronizes stale Bastien-Antigravity git pins in Cargo.lock without workspace path overrides."""
+        cargo_locks = self._find_repo_manifests(repo_path=repo_path, filename="Cargo.lock")
+        if not cargo_locks:
+            return True
+
+        for cargo_lock in cargo_locks:
+            crate_dir = cargo_lock.parent
+            try:
+                content = cargo_lock.read_text(encoding="utf-8")
+            except OSError as e:
+                self._log(f"[{repo_name}] Failed to read {cargo_lock}: {e}", "error")
+                return False
+
+            pkgs = reFindall(
+                r'\[\[package\]\]\s*\nname = "([^"]+)"\s*\nversion = "[^"]+"\s*\n'
+                r'source = "git\+https://github\.com/Bastien-Antigravity/([A-Za-z0-9._-]+?)(?:\.git)?\?branch=develop#([0-9a-f]+)"',
+                content,
+            )
+            stale_pkgs: typeList[typeTuple[str, str, str, str]] = []
+            for pkg_name, dep_repo, locked_sha in pkgs:
+                if dep_repo not in upstream_shas or dep_repo == repo_name:
+                    continue
+                _, remote_sha, has_unpushed = upstream_shas[dep_repo]
+                if self.single_mode and has_unpushed:
+                    self._log(
+                        f"[{repo_name}] Upstream Rust crate '{dep_repo}' has unpushed commits or local edits. "
+                        f"Push '{dep_repo}' first or run '--fleet' topological push.",
+                        "error",
+                    )
+                    return False
+                if remote_sha and locked_sha != remote_sha:
+                    stale_pkgs.append((pkg_name, dep_repo, locked_sha, remote_sha))
+
+            for pkg_name, dep_repo, locked_sha, remote_sha in stale_pkgs:
+                if self.dry_run:
+                    self._step(
+                        repo_name,
+                        f"[DRY RUN] Would update {crate_dir.name}/Cargo.lock: "
+                        f"{pkg_name} ({locked_sha[:12]} -> {remote_sha[:12]})",
+                    )
+                    continue
+                self._step(repo_name, f"Updating {crate_dir.name}/Cargo.lock: {pkg_name} -> {remote_sha[:12]}")
+                _, cargo_err = self._run_command(
+                    ["cargo", "update", "--config", "paths=[]", "-p", pkg_name],
+                    str(crate_dir),
+                )
+                if cargo_err:
+                    self._log(f"[{repo_name}] cargo update -p {pkg_name} failed: {cargo_err}", "error")
+                    return False
+
+        return True
+
+    # -----------------------------------------------------------------------------------------------
+
+    def sync_repo_dependencies(
+        self,
+        *,
+        repo_path: pathlibPath,
+        repo_name: str,
+        upstream_shas: typeDict[str, typeTuple[str, str, bool]],
+    ) -> bool:
+        """Runs Go and Rust cross-repo lockfile synchronization and standalone build verification."""
+        if self.skip_dep_sync:
+            return True
+        go_ok = self._sync_repo_go_manifests(repo_path=repo_path, repo_name=repo_name, upstream_shas=upstream_shas)
+        if not go_ok:
+            return False
+        rust_ok = self._sync_repo_rust_lockfiles(repo_path=repo_path, repo_name=repo_name, upstream_shas=upstream_shas)
+        return rust_ok
+
+    # -----------------------------------------------------------------------------------------------
+
+    def execute_sync_deps(self) -> int:
+        """Synchronizes Go go.mod/go.sum and Rust Cargo.lock pins across target repositories."""
+        self._log("🔗 Starting Topological Cross-Repo Dependency Sync...", "info")
+        upstream_shas = self._collect_upstream_develop_shas()
+        failures = 0
+        results: typeList[str] = []
+
+        for repo in self.repos:
+            repo_path = pathlibPath(osPathJoin(self.base_path, repo))
+            name = repo_path.name
+            if not repo_path.exists() or not (repo_path / ".git").exists():
+                results.append(f"{name}: [SKIP] Not a git repository")
+                continue
+
+            if name in self.excluded_repos or repo in self.excluded_repos:
+                results.append(f"{name}: [SKIP] Excluded from compliance")
+                continue
+
+            ok = self.sync_repo_dependencies(repo_path=repo_path, repo_name=name, upstream_shas=upstream_shas)
+            if ok:
+                results.append(f"{name}: [OK]")
+            else:
+                failures += 1
+                results.append(f"{name}: [ERROR] Dependency sync / standalone build failed")
+
+        print("\n" + "=" * 80)
+        self._log("DEPENDENCY SYNC SUMMARY", "info")
+        print("=" * 80)
+        for res in results:
+            print(f"  {res}")
+        print("=" * 80 + "\n")
+        return failures
+
+    # -----------------------------------------------------------------------------------------------
+    # COMMAND 5: PUSH (Topological Order + Dependency Sync + Compliance Audits)
     # -----------------------------------------------------------------------------------------------
 
     def _validate_tag_matches_version(self, *, repo_path: pathlibPath) -> typeOptional[str]:
@@ -510,8 +831,11 @@ class FleetCommander:
 
     # -----------------------------------------------------------------------------------------------
 
-    def execute_fleet_push(self) -> None:
-        """Main execution loop for mass git operations with Sovereignty compliance audits."""
+    def execute_fleet_push(self) -> int:
+        """Main execution loop for mass git operations with Sovereignty compliance audits.
+
+        Returns the number of repositories that ended in an [ERROR] state (0 == full success).
+        """
         mode_str = " (DRY RUN MODE)" if self.dry_run else ""
         scope_str = "Single Repo" if self.single_mode else "Mass Push"
         self._log(f"Starting {scope_str} Operation{mode_str} ---", "info")
@@ -548,15 +872,17 @@ class FleetCommander:
         git_ver, err = self._run_command(["git", "--version"], self.base_path)
         if err:
             self._log(f"Git not found! {err}", "error")
-            return
+            return 1
 
         results: typeList[str] = []
+        upstream_shas = self._collect_upstream_develop_shas()
 
         for repo in self.repos:
             repo_path_str = osPathJoin(self.base_path, repo)
             repo_path = pathlibPath(repo_path_str)
             name = repo_path.name
-            self._log(f"Processing repository: {repo}", "info")
+            tier = TOPOLOGICAL_TIERS.get(name, 3)
+            self._log(f"Processing repository [Tier {tier}]: {repo}", "info")
 
             if not repo_path.exists():
                 results.append(f"{name}: [SKIP] Path does not exist")
@@ -582,7 +908,7 @@ class FleetCommander:
                 results.append(f"{name}: [ERROR] Not on develop branch")
                 continue
 
-            # Compliance Audits
+            # Compliance Audits & Topological Dependency Sync
             is_excluded = repo in self.excluded_repos or name in self.excluded_repos
             if is_excluded:
                 self._log(f"[{name}] Skipping compliance audits (Knowledge-Base).", "info")
@@ -594,6 +920,16 @@ class FleetCommander:
                 if not (docs_ok and arch_ok and iso_ok):
                     self._log(f"[{name}] Failed compliance audits. Skipping push.", "error")
                     results.append(f"{name}: [ERROR] Compliance failed (QUARANTINED)")
+                    continue
+
+                dep_ok = self.sync_repo_dependencies(
+                    repo_path=repo_path,
+                    repo_name=name,
+                    upstream_shas=upstream_shas,
+                )
+                if not dep_ok:
+                    self._log(f"[{name}] Failed dependency sync / standalone build gate. Skipping push.", "error")
+                    results.append(f"{name}: [ERROR] Dependency sync / standalone gate failed (QUARANTINED)")
                     continue
 
             # Inspect working tree status BEFORE mutating Git index
@@ -635,6 +971,8 @@ class FleetCommander:
                         self._log(f"[{name}] Push failed: {push_err}", "error")
                         results.append(f"{name}: [ERROR] Push failed")
                         commit_ok = False
+                    else:
+                        upstream_shas = self._collect_upstream_develop_shas()
 
             if commit_ok:
                 if self.tag:
@@ -654,12 +992,18 @@ class FleetCommander:
                     else:
                         results.append(f"{name}: [OK] No changes")
 
+        failures = sum(1 for res in results if ": [ERROR]" in res)
+
         print("\n" + "=" * 80)
         self._log("FINAL FLEET SUMMARY", "info")
         print("=" * 80)
         for res in results:
             print(f"  {res}")
         print("=" * 80 + "\n")
+
+        if failures > 0:
+            self._log(f"Fleet push finished with {failures} failed repository(ies).", "error")
+        return failures
 
 
 # -----------------------------------------------------------------------------------------------
@@ -672,8 +1016,8 @@ def main() -> None:
         "action",
         nargs="?",
         default="status",
-        choices=["status", "sync", "vault-sync", "push"],
-        help="Action to perform: status, sync, vault-sync, push (default: status)",
+        choices=["status", "sync", "sync-deps", "vault-sync", "push"],
+        help="Action to perform: status, sync, sync-deps, vault-sync, push (default: status)",
     )
     parser.add_argument("--dry-run", action="store_true", help="Simulate operations without making changes")
     parser.add_argument("--repo", "-r", type=str, help="Target a specific repository (or 'active' for workspace repos)")
@@ -681,6 +1025,7 @@ def main() -> None:
     parser.add_argument("--message", "-m", type=str, help="Commit message")
     parser.add_argument("--tag", "-t", type=str, help="Attach a Git tag to the commit and push it")
     parser.add_argument("--force-tag", action="store_true", help="Allow --tag to differ from VERSION.txt (v<semver>)")
+    parser.add_argument("--skip-dep-sync", action="store_true", help="Skip automatic Go/Rust lockfile sync and standalone build checks")
 
     args = parser.parse_args()
 
@@ -695,18 +1040,25 @@ def main() -> None:
         commit_msg=args.message,
         tag=args.tag,
         allow_tag_mismatch=args.force_tag,
+        skip_dep_sync=args.skip_dep_sync,
     )
 
     if args.action == "status":
         commander.execute_fleet_status()
     elif args.action == "sync":
         commander.execute_fleet_sync()
+    elif args.action == "sync-deps":
+        failures = commander.execute_sync_deps()
+        if failures > 0:
+            sysExit(1)
     elif args.action == "vault-sync":
         commander.execute_vault_sync(commit_msg=args.message)
     elif args.action == "push":
         try:
-            commander.execute_fleet_push()
+            failures = commander.execute_fleet_push()
         except ValueError:
+            sysExit(1)
+        if failures > 0:
             sysExit(1)
 
 

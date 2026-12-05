@@ -300,6 +300,33 @@ class TestHardeningAudits(unittest.TestCase):
 
     # -------------------------------------------------------------------------------------------
 
+    def test_fleet_commander_push_returns_failure_count_for_exit_code(self):
+        """execute_fleet_push returns the number of [ERROR] repositories so the CLI exits non-zero."""
+        ws = self.test_dir / "fleet_ws_rc"
+        (ws / "repo-ok").mkdir(parents=True)
+        (ws / "repo-bad").mkdir(parents=True)
+        (ws / "repo-bad" / ".git").mkdir()
+
+        # Only repo-bad is a git repo, and it is on a non-develop branch -> [ERROR] Not on develop branch
+        with unittest.mock.patch.object(FleetCommander, "_load_inventory", return_value=["repo-ok", "repo-bad"]):
+            cmdr = FleetCommander(str(ws), dry_run=True, is_fleet=True)
+            cmdr._run_command = lambda cmd, cwd, **kw: ("feature-x", None)
+            self.assertEqual(cmdr.execute_fleet_push(), 1)
+
+        # Skipped-only fleet (no git repos) is not a failure
+        with unittest.mock.patch.object(FleetCommander, "_load_inventory", return_value=["repo-ok"]):
+            cmdr_skip = FleetCommander(str(ws), dry_run=True, is_fleet=True)
+            cmdr_skip._run_command = lambda cmd, cwd, **kw: ("develop", None)
+            self.assertEqual(cmdr_skip.execute_fleet_push(), 0)
+
+        # Missing git binary is a hard failure
+        with unittest.mock.patch.object(FleetCommander, "_load_inventory", return_value=["repo-ok"]):
+            cmdr_nogit = FleetCommander(str(ws), dry_run=True, is_fleet=True)
+            cmdr_nogit._run_command = lambda cmd, cwd, **kw: ("", "git: command not found")
+            self.assertEqual(cmdr_nogit.execute_fleet_push(), 1)
+
+    # -------------------------------------------------------------------------------------------
+
     def test_platform_schema_ssot_catches_duplicates_and_legacy_imports(self):
         """Platform Schema SSoT: flags duplicate .capnp and legacy local imports; passes microservice-toolbox."""
         dup_logger = self.test_dir / "flexible-logger" / "src" / "schemas" / "capnp" / "logger.capnp"
