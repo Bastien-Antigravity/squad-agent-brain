@@ -58,14 +58,18 @@ class DiscordClient:
             m = re.search(r':-?([^}]+)', token)
             if m:
                 token = m.group(1)
-        if token and token.startswith("ENC(") and hasattr(self.config, "decrypt_secret"):
-            token = self.config.decrypt_secret(token)
-        return token.strip() if token else None
+        if token and hasattr(self.config, "decrypt_secret"):
+            try:
+                token = self.config.decrypt_secret(str(token).strip())
+            except Exception as err:
+                self.logger.error(f"DiscordClient : Failed to decrypt discord.bot_token: {err}")
+                return None
+        return str(token).strip() if token else None
 
     # -----------------------------------------------------------------------------------------------
 
     def _resolve_channel_id(self) -> Optional[str]:
-        """Resolves the designated Discord channel ID for squad chat monitoring."""
+        """Resolves and decrypts the designated Discord channel ID for squad chat monitoring."""
         ch_id = getenv("DISCORD_CHANNEL_ID")
         if not ch_id and hasattr(self.config, "data"):
             squad_cfg = self.config.data.get("squad_agent", {}) or self.config.data.get("capabilities", {}).get("squad_agent", {})
@@ -76,6 +80,12 @@ class DiscordClient:
             m = re.search(r':-?([^}]+)', str(ch_id))
             if m:
                 ch_id = m.group(1)
+        if ch_id and hasattr(self.config, "decrypt_secret"):
+            try:
+                ch_id = self.config.decrypt_secret(str(ch_id).strip())
+            except Exception as err:
+                self.logger.error(f"DiscordClient : Failed to decrypt discord.channel_id: {err}")
+                return None
         return str(ch_id).strip() if ch_id else None
 
     # -----------------------------------------------------------------------------------------------

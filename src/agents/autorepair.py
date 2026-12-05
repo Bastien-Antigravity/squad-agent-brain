@@ -470,8 +470,11 @@ class AutoRepairCoordinator:
             live_cb(self._on_live_conf_update)
 
     def _on_live_conf_update(self, _updated: typeAny) -> None:
-        """Applies live AppConfig changes to autorepair.enabled without overriding operator toggles."""
+        """Applies live AppConfig changes to autorepair.enabled and refreshes decrypted LLM credentials."""
         squad_cap = _get_cap_section(self.config, "squad_agent")
+        self._squad_cap = squad_cap
+        self.model_name = self._resolve_model_name()
+        self.genai_client = self._resolve_genai_client()
         if "autorepair" not in squad_cap:
             return
         try:
@@ -481,7 +484,6 @@ class AutoRepairCoordinator:
             return
         if cfg_enabled == self._last_cfg_enabled:
             return
-        self._squad_cap = squad_cap
         self._last_cfg_enabled = cfg_enabled
         reason = "" if cfg_enabled else "Disabled via live configuration update"
         self.set_enabled(cfg_enabled, reason=reason)
@@ -560,15 +562,21 @@ class AutoRepairCoordinator:
         if isinstance(data, dict) and data.get("genai_client"):
             return data["genai_client"]
         configured_key = self._squad_cap.get("gemini_api_key")
-        raw_key = str(configured_key).strip() if configured_key else osEnviron.get("GEMINI_API_KEY", "").strip()
+        raw_key = (
+            str(configured_key).strip()
+            if configured_key and not str(configured_key).strip().startswith("${")
+            else osEnviron.get("GEMINI_API_KEY", "").strip()
+        )
         if raw_key.startswith("${"):
             raw_key = ""
-        if raw_key.startswith("ENC(") and raw_key.endswith(")"):
-            try:
-                raw_key = self.config.decrypt_secret(raw_key)
-            except Exception as err:
-                self.logger.error(f"AutoRepair : Failed to decrypt squad_agent.gemini_api_key ({err}).")
-                return None
+        if raw_key:
+            decrypt_fn = getattr(self.config, "decrypt_secret", None)
+            if callable(decrypt_fn):
+                try:
+                    raw_key = str(decrypt_fn(raw_key)).strip()
+                except Exception as err:
+                    self.logger.error(f"AutoRepair : Failed to decrypt squad_agent.gemini_api_key ({err}).")
+                    return None
         if not raw_key:
             return None
         try:

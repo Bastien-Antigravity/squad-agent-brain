@@ -38,30 +38,54 @@ class SquadRESTHandler:
 
     # -----------------------------------------------------------------------------
 
+    def _decrypt_config_value(self, raw_val: str) -> str:
+        """Decrypts ENC(...) secrets in memory via AppConfig.decrypt_secret() without manual prefix checks."""
+        val = (raw_val or "").strip()
+        if not val or val.startswith("${"):
+            return ""
+        cfg = getattr(self.controller, "config", None)
+        decrypt_fn = getattr(cfg, "decrypt_secret", None) if cfg else None
+        if callable(decrypt_fn):
+            try:
+                return str(decrypt_fn(val)).strip()
+            except Exception as err:
+                if self.logger:
+                    self.logger.error(f"SquadRESTHandler : Failed to decrypt GitHub credential: {err}")
+                return ""
+        return val
+
+    # -----------------------------------------------------------------------------
+
     def is_github_configured(self) -> bool:
-        """Verifies if a valid GitHub personal access token is configured in environment or capability config."""
-        token = os.environ.get("GITHUB_TOKEN", "").strip()
-        if not token and hasattr(self.controller, "config") and self.controller.config:
+        """Verifies if a valid GitHub personal access token is configured and decryptable in memory."""
+        raw_token = ""
+        if hasattr(self.controller, "config") and self.controller.config:
             try:
                 cap_token = getattr(self.controller.config, "data", {}).get("capabilities", {}).get("squad_agent", {}).get("github", {}).get("token", "")
-                if isinstance(cap_token, str) and not cap_token.startswith("${"):
-                    token = cap_token.strip()
+                if isinstance(cap_token, str) and cap_token.strip() and not cap_token.strip().startswith("${"):
+                    raw_token = cap_token.strip()
             except Exception:
                 pass
+        if not raw_token:
+            raw_token = os.environ.get("GITHUB_TOKEN", "").strip()
+        token = self._decrypt_config_value(raw_token)
         return bool(token and not token.startswith("${"))
 
     # -----------------------------------------------------------------------------
 
     def get_github_user(self) -> str:
-        """Returns the configured GitHub user handle or default organization."""
-        user = os.environ.get("GITHUB_USER", "").strip()
-        if not user and hasattr(self.controller, "config") and self.controller.config:
+        """Returns the decrypted configured GitHub user handle or default organization."""
+        raw_user = ""
+        if hasattr(self.controller, "config") and self.controller.config:
             try:
                 cap_user = getattr(self.controller.config, "data", {}).get("capabilities", {}).get("squad_agent", {}).get("github", {}).get("user", "")
-                if isinstance(cap_user, str) and not cap_user.startswith("${"):
-                    user = cap_user.strip()
+                if isinstance(cap_user, str) and cap_user.strip() and not cap_user.strip().startswith("${"):
+                    raw_user = cap_user.strip()
             except Exception:
                 pass
+        if not raw_user:
+            raw_user = os.environ.get("GITHUB_USER", "").strip()
+        user = self._decrypt_config_value(raw_user)
         return user or "Bastien-Antigravity"
 
     # -----------------------------------------------------------------------------

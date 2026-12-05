@@ -811,12 +811,17 @@ class BaseAgent:
         self.thinking_budget = env_tb if env_tb else (cap.get("thinking_budget") or getattr(self, "thinking_budget", None))
 
         # 3. Hot-reload API key and client if updated dynamically
-        target_key = osGetenv("GEMINI_API_KEY")
-        if not target_key and cap.get("gemini_api_key"):
-            raw_key = cap.get("gemini_api_key")
+        cfg_key = cap.get("gemini_api_key")
+        raw_key = (
+            str(cfg_key).strip()
+            if isinstance(cfg_key, str) and cfg_key.strip() and not cfg_key.strip().startswith("${")
+            else (osGetenv("GEMINI_API_KEY") or "").strip()
+        )
+        target_key = ""
+        if raw_key:
             decrypt_fn = getattr(self.config, "decrypt_secret", None)
             try:
-                target_key = decrypt_fn(raw_key) if callable(decrypt_fn) else raw_key
+                target_key = str(decrypt_fn(raw_key)).strip() if callable(decrypt_fn) else raw_key
             except Exception as e:
                 self.logger.error(f"{self.Name} : Failed to decrypt updated gemini_api_key for {self.role_name}: {e}")
 
