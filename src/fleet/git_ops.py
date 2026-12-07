@@ -112,7 +112,27 @@ def execute_fleet_status_impl(*, commander: typeAny, topological_tiers: typeDict
         status_out, _ = commander._run_command("git status --porcelain", repo_path_str)
         is_clean = not bool(status_out.strip())
         clean_str = "✅" if is_clean else "❌"
-        status_str = "OK" if branch == "develop" else "DRIFT"
+
+        if branch != "develop":
+            status_str = "DRIFT"
+        else:
+            ab_out, ab_err = commander._run_command(
+                ["git", "rev-list", "--left-right", "--count", f"origin/{branch}...HEAD"],
+                repo_path_str,
+            )
+            parts = ab_out.split() if not ab_err else []
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                behind, ahead = int(parts[0]), int(parts[1])
+                if ahead > 0 and behind > 0:
+                    status_str = f"DIV({ahead}/{behind})"
+                elif ahead > 0:
+                    status_str = f"AHEAD({ahead})"
+                elif behind > 0:
+                    status_str = f"BEHIND({behind})"
+                else:
+                    status_str = "OK"
+            else:
+                status_str = "OK"
 
         print(f"  T{tier:<5} | {repo_name:<30} | {branch:<15} | {status_str:<10} | {clean_str}")
 

@@ -465,6 +465,63 @@ class FleetCommander:
 
     # -----------------------------------------------------------------------------------------------
 
+    def _push_with_rebase_fallback(
+        self,
+        *,
+        repo_path: pathlibPath,
+        name: str,
+        branch: str,
+        is_excluded: bool,
+    ) -> bool:
+        """Pushes to origin/<branch>, safely rebasing and re-verifying lockfiles on non-fast-forward."""
+        repo_path_str = str(repo_path)
+        self._step(name, f"Pushing to origin {branch}")
+        _, push_err = self._run_command(["git", "push", "origin", branch], repo_path_str)
+        if not push_err:
+            return True
+
+        if "fetch first" in push_err or "non-fast-forward" in push_err:
+            self._step(name, f"Remote {branch} ahead; rebasing onto origin/{branch}")
+            _, rebase_err = self._run_command(["git", "pull", "--rebase", "origin", branch], repo_path_str)
+            if rebase_err:
+                self._run_command(["git", "rebase", "--abort"], repo_path_str)
+                self._log(f"[{name}] Rebase conflict (aborted cleanly): {rebase_err}", "error")
+                return False
+
+            if not is_excluded:
+                dep_ok = self.sync_repo_dependencies(
+                    repo_path=repo_path,
+                    repo_name=name,
+                    upstream_shas=self._collect_upstream_develop_shas(),
+                )
+                if not dep_ok:
+                    self._log(f"[{name}] Post-rebase dependency sync / build failed.", "error")
+                    return False
+
+                post_status, _ = self._run_command(["git", "status", "--porcelain"], repo_path_str)
+                if post_status.strip():
+                    self._step(name, "Committing lockfile updates after rebase")
+                    self._run_command(["git", "add", "."], repo_path_str)
+                    _, post_commit_err = self._run_command(
+                        ["git", "commit", "-m", "chore(deps): sync lockfiles after rebase"],
+                        repo_path_str,
+                    )
+                    if post_commit_err:
+                        self._log(f"[{name}] Post-rebase commit failed: {post_commit_err}", "error")
+                        return False
+
+            self._step(name, f"Retrying push to origin {branch}")
+            _, retry_err = self._run_command(["git", "push", "origin", branch], repo_path_str)
+            if retry_err:
+                self._log(f"[{name}] Push failed after rebase: {retry_err}", "error")
+                return False
+            return True
+
+        self._log(f"[{name}] Push failed: {push_err}", "error")
+        return False
+
+    # -----------------------------------------------------------------------------------------------
+
     def execute_fleet_push(self) -> int:
         """Main execution loop for mass git operations with Sovereignty compliance audits.
 
@@ -566,9 +623,12 @@ class FleetCommander:
                     results.append(f"{name}: [ERROR] Dependency sync / standalone gate failed (QUARANTINED)")
                     continue
 
-            # Inspect working tree status BEFORE mutating Git index
+            # Inspect working tree status and ahead commits BEFORE mutating Git index
             status, _ = self._run_command(["git", "status", "--porcelain"], repo_path_str)
             has_changes = bool(status.strip())
+            local_head, _ = self._run_command(["git", "rev-parse", "HEAD"], repo_path_str)
+            remote_head, rem_err = self._run_command(["git", "rev-parse", f"origin/{branch}"], repo_path_str)
+            has_unpushed_commits = bool(local_head) and (bool(rem_err) or local_head != remote_head)
 
             if has_changes and not self._audit_worktree_safety(repo_path, name, status):
                 results.append(f"{name}: [ERROR] Unsafe working tree files (QUARANTINED)")
@@ -578,11 +638,15 @@ class FleetCommander:
                 if has_changes:
                     self._step(name, "[DRY RUN] Would stage, commit, and push changes")
                     results.append(f"{name}: [DRY-RUN] Would push to {branch}")
+                elif has_unpushed_commits:
+                    self._step(name, "[DRY RUN] Would push unpushed local commit(s)")
+                    results.append(f"{name}: [DRY-RUN] Would push to {branch}")
                 else:
                     results.append(f"{name}: [OK] No changes")
                 continue
 
             commit_ok = True
+            pushed_any = False
             if has_changes:
                 self._step(name, "Staging changes")
                 _, add_err = self._run_command(["git", "add", "."], repo_path_str)
@@ -598,15 +662,18 @@ class FleetCommander:
                     results.append(f"{name}: [ERROR] Commit failed")
                     commit_ok = False
 
-                if commit_ok:
-                    self._step(name, f"Pushing to origin {branch}")
-                    _, push_err = self._run_command(["git", "push", "origin", branch], repo_path_str)
-                    if push_err:
-                        self._log(f"[{name}] Push failed: {push_err}", "error")
-                        results.append(f"{name}: [ERROR] Push failed")
-                        commit_ok = False
-                    else:
-                        upstream_shas = self._collect_upstream_develop_shas()
+            if commit_ok and (has_changes or has_unpushed_commits):
+                pushed_any = self._push_with_rebase_fallback(
+                    repo_path=repo_path,
+                    name=name,
+                    branch=branch,
+                    is_excluded=is_excluded,
+                )
+                if pushed_any:
+                    upstream_shas = self._collect_upstream_develop_shas()
+                else:
+                    results.append(f"{name}: [ERROR] Push failed")
+                    commit_ok = False
 
             if commit_ok:
                 if self.tag:
@@ -621,7 +688,7 @@ class FleetCommander:
                     else:
                         results.append(f"{name}: [SUCCESS] Pushed changes & tag {self.tag}")
                 else:
-                    if has_changes:
+                    if pushed_any:
                         results.append(f"{name}: [SUCCESS] Pushed to {branch}")
                     else:
                         results.append(f"{name}: [OK] No changes")

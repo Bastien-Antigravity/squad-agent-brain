@@ -256,3 +256,66 @@ class TestFleetCommanderTopology(unittest.TestCase):
         self.assertTrue(ok)
         self.assertTrue(any("pending safe-socket push" in action for _, action in steps))
         self.assertTrue(any("Standalone GOWORK=off build deferred" in action for _, action in steps))
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_ahead_commit_push_and_rebase_fallback_with_clean_abort(self) -> None:
+        """execute_fleet_push pushes unpushed local commits, rebases on fetch-first rejection, and aborts cleanly on conflict."""
+        repo_dir = self.tmp_dir / "sample-svc"
+        (repo_dir / ".git").mkdir(parents=True)
+
+        live_cmd = FleetCommander(str(self.tmp_dir), dry_run=False, target_repo="sample-svc", skip_dep_sync=True)
+        live_cmd.excluded_repos.add("sample-svc")
+
+        calls = []
+
+        def fake_run(cmd, cwd, env=None):
+            calls.append(list(cmd) if isinstance(cmd, list) else cmd)
+            if cmd == ["git", "--version"]:
+                return "git version 2.45.0", None
+            if cmd == ["git", "rev-parse", "--abbrev-ref", "HEAD"]:
+                return "develop", None
+            if cmd == ["git", "status", "--porcelain"]:
+                return "", None
+            if cmd == ["git", "rev-parse", "HEAD"]:
+                return "1111111111111111111111111111111111111111", None
+            if cmd == ["git", "rev-parse", "origin/develop"]:
+                return "0000000000000000000000000000000000000000", None
+            if cmd == ["git", "push", "origin", "develop"]:
+                push_attempts = sum(1 for c in calls if c == ["git", "push", "origin", "develop"])
+                if push_attempts == 1:
+                    return "", "! [rejected] develop -> develop (fetch first)"
+                return "", None
+            if cmd == ["git", "pull", "--rebase", "origin", "develop"]:
+                return "Successfully rebased", None
+            return "", None
+
+        with patch.object(live_cmd, "_run_command", side_effect=fake_run), \
+             patch.object(live_cmd, "_collect_upstream_develop_shas", return_value={}):
+            failures = live_cmd.execute_fleet_push()
+
+        self.assertEqual(failures, 0)
+        self.assertEqual(calls.count(["git", "push", "origin", "develop"]), 2)
+        self.assertIn(["git", "pull", "--rebase", "origin", "develop"], calls)
+
+        # Verify rebase conflict triggers git rebase --abort and returns False cleanly
+        abort_calls = []
+
+        def fake_conflict(cmd, cwd, env=None):
+            abort_calls.append(list(cmd))
+            if cmd == ["git", "push", "origin", "develop"]:
+                return "", "! [rejected] develop -> develop (non-fast-forward)"
+            if cmd == ["git", "pull", "--rebase", "origin", "develop"]:
+                return "", "CONFLICT (content): Merge conflict in foo.py"
+            return "", None
+
+        with patch.object(live_cmd, "_run_command", side_effect=fake_conflict):
+            ok = live_cmd._push_with_rebase_fallback(
+                repo_path=repo_dir,
+                name="sample-svc",
+                branch="develop",
+                is_excluded=True,
+            )
+
+        self.assertFalse(ok)
+        self.assertIn(["git", "rebase", "--abort"], abort_calls)
