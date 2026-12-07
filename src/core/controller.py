@@ -256,7 +256,7 @@ class CommandController(Command):
                     asyncio.run(self.event_bus.publish(target_topic, payload_data))
                 dispatched = True
             else:
-                from src.interfaces import LocalEventBus
+                from src.messaging import LocalEventBus
                 LocalEventBus.publish(target_topic, payload_data)
                 dispatched = True
         except Exception as e:
@@ -539,7 +539,7 @@ class CommandController(Command):
             if hasattr(self, "event_bus") and self.event_bus:
                 await self.event_bus.publish(target_topic, payload_data)
             else:
-                from src.interfaces import LocalEventBus
+                from src.messaging import LocalEventBus
                 LocalEventBus.publish(target_topic, payload_data)
         except Exception as e:
             self.logger.error(f"Failed to publish user message: {e}")

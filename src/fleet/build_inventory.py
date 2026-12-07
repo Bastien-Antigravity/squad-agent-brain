@@ -34,14 +34,14 @@ setup_terminal()
 
 # -----------------------------------------------------------------------------------------------
 
-class MInventoryBuilder:
+class InventoryBuilder:
     """
     Core class responsible for discovering repositories and managing the fleet inventory.
     """
 
     def __init__(self, *, config: Any = None, logger: Any = None, name: Optional[str] = None):
         self.config = config or get_config()
-        self.logger = logger or get_logger("MInventoryBuilder")
+        self.logger = logger or get_logger("InventoryBuilder")
         self.Name = name or self.__class__.__name__
         self.FleetName = "Bastien-Antigravity"
         self.MasterBranch = "develop"
@@ -275,6 +275,10 @@ class MInventoryBuilder:
         return overrides
 
 
+# Backward-compatible alias for legacy callers
+MInventoryBuilder = InventoryBuilder
+
+
 # -----------------------------------------------------------------------------------------------
 
 def main() -> None:
@@ -282,7 +286,7 @@ def main() -> None:
     parser.add_argument("--dry-run", "-n", action="store_true", help="Scan without writing.")
     args = parser.parse_args()
 
-    builder = MInventoryBuilder()
+    builder = InventoryBuilder()
     builder.build(dry_run=args.dry_run)
 
 

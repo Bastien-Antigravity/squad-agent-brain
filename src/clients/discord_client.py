@@ -94,7 +94,7 @@ class DiscordClient:
         """Subscribes to NATS/LocalEventBus squad chat topics and mirrors agent communication into Discord."""
         event_bus = getattr(self.controller, "event_bus", None)
         if not event_bus:
-            from src.interfaces import LocalEventBus
+            from src.messaging import LocalEventBus
             event_bus = LocalEventBus
 
         role_icons = {

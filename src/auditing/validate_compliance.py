@@ -31,18 +31,6 @@ KEY PARAMETERS:
 - strict_headers: If True, requires all 3 header sections in all non-test source files.
 """
 
-from ast import (
-    AsyncFunctionDef as astAsyncFunctionDef,
-    ClassDef as astClassDef,
-    Constant as astConstant,
-    Expr as astExpr,
-    FunctionDef as astFunctionDef,
-    Import as astImport,
-    ImportFrom as astImportFrom,
-    Module as astModule,
-    parse as astParse,
-    walk as astWalk,
-)
 from json import dumps as jsonDumps
 from os import walk as osWalk
 from pathlib import Path
@@ -50,7 +38,6 @@ from re import (
     IGNORECASE as reIgnoreCase,
     MULTILINE as reMultiline,
     compile as reCompile,
-    match as reMatch,
     search as reSearch,
     split as reSplit,
     sub as reSub,
@@ -64,92 +51,55 @@ from typing import (
     Optional as typeOptional,
 )
 
-# -----------------------------------------------------------------------------
+_SQUAD_ROOT = str(Path(__file__).resolve().parent.parent.parent)
+if _SQUAD_ROOT not in sysPath:
+    sysPath.insert(0, _SQUAD_ROOT)
 
-_FALLBACK_BASE_PORTS: typeDict[str, str] = {
-    "3306": "config_server (TCP)",
-    "3307": "config_server (gRPC)",
-    "3308": "config_server (REST)",
-    "9020": "log_server (SafeSocket TCP)",
-    "9021": "log_server (gRPC)",
-    "1026": "notif_server (TCP)",
-    "1027": "notif_server (gRPC)",
-    "1029": "notif_server (REST)",
-    "1863": "tele_remote (gRPC)",
-    "5000": "web_interface (HTTP)",
-    "8001": "web_interface (gRPC)",
-    "9090": "watchdog_agent (TCP)",
-    "9095": "watchdog_agent (HTTP)",
-    "4222": "nats_server (Core)",
-    "8222": "nats_server (HTTP)",
-    "5432": "timescale_db (PostgreSQL)",
-    "8085": "squad_agent (REST)",
-    "8087": "squad_agent (gRPC)",
-    "8185": "squad_agent (Satellite REST)",
-    "8187": "squad_agent (Satellite gRPC)",
-    "8090": "rag_engine (MCP SSE)",
-    "8091": "rag_engine (gRPC)",
-    "8093": "rag_engine (REST)",
-    "8082": "rag_engine (Dashboard)",
-    "9000": "rag_engine (Vector DB)",
-}
-
-
-def load_canonical_ports_from_ssot(workspace_root: typeOptional[Path] = None) -> typeDict[str, str]:
-    """
-    Loads canonical base fleet ports dynamically from the SSoT config file
-    (docker-deployment/modes/local/config/native.yaml) at cold startup, falling back
-    to _FALLBACK_BASE_PORTS only in standalone single-repo CI checkouts where
-    docker-deployment is not checked out.
-    """
-    ports = dict(_FALLBACK_BASE_PORTS)
-    ws_root = workspace_root or Path(__file__).resolve().parents[4]
-    native_yaml = ws_root / "docker-deployment" / "modes" / "local" / "config" / "native.yaml"
-    if not native_yaml.is_file():
-        return ports
-
-    current_cap = "fleet"
-    in_capabilities = False
-    for raw_line in native_yaml.read_text(encoding="utf-8").splitlines():
-        if raw_line.startswith("capabilities:"):
-            in_capabilities = True
-            continue
-        if in_capabilities and raw_line and not raw_line.startswith(" "):
-            in_capabilities = False
-            continue
-        if not in_capabilities:
-            continue
-
-        cap_match = reMatch(r"^    ([a-zA-Z0-9_]+):\s*$", raw_line)
-        if cap_match:
-            current_cap = cap_match.group(1)
-            continue
-
-        port_match = reSearch(
-            r"^\s+([a-z0-9_]*port)\s*:\s*[\"']?\$\{[A-Z0-9_]+:(\d+)\}",
-            raw_line,
-        )
-        if port_match:
-            port_key, port_val = port_match.group(1), port_match.group(2)
-            ports.setdefault(port_val, f"{current_cap} ({port_key})")
-    return ports
-
-
-CANONICAL_PORTS: typeDict[str, str] = load_canonical_ports_from_ssot()
-
-EXCLUDED_DIRS = {
-    ".git", ".venv", "venv", "node_modules", "target", "bin",
-    "obj", "dist", "build", "vendor", ".rag_cache", "__pycache__"
-}
-
-PLATFORM_EXCLUSIVE_MODULES = {
-    "winreg", "msvcrt", "winsound",
-    "fcntl", "termios", "pwd", "grp", "resource", "pty", "syslog",
-}
-
-PLATFORM_EXCLUSIVE_OS_SYMBOLS = {
-    "startfile", "fork", "getuid", "geteuid", "setuid", "killpg", "mkfifo", "waitpid",
-}
+try:
+    from src.auditing.compliance import (
+        CANONICAL_PORTS,
+        EXCLUDED_DIRS,
+        PLATFORM_EXCLUSIVE_MODULES,
+        PLATFORM_EXCLUSIVE_OS_SYMBOLS,
+        _FALLBACK_BASE_PORTS,
+        audit_cargo_toml_impl,
+        audit_cmake_lists_impl,
+        audit_cross_os_top_level_imports_impl,
+        audit_dockerfile_impl,
+        audit_dockerenv_prohibited_impl,
+        audit_github_workflow_impl,
+        audit_go_mod_impl,
+        audit_python_imports_impl,
+        audit_python_manifest_impl,
+        audit_unit_test_isolation_impl,
+        fix_go_mod_impl,
+        is_external_local_path,
+        load_canonical_ports_from_ssot,
+    )
+except ImportError:
+    _AUDITING_DIR = str(Path(__file__).resolve().parent)
+    if _AUDITING_DIR not in sysPath:
+        sysPath.insert(0, _AUDITING_DIR)
+    from compliance import (
+        CANONICAL_PORTS,
+        EXCLUDED_DIRS,
+        PLATFORM_EXCLUSIVE_MODULES,
+        PLATFORM_EXCLUSIVE_OS_SYMBOLS,
+        _FALLBACK_BASE_PORTS,
+        audit_cargo_toml_impl,
+        audit_cmake_lists_impl,
+        audit_cross_os_top_level_imports_impl,
+        audit_dockerfile_impl,
+        audit_dockerenv_prohibited_impl,
+        audit_github_workflow_impl,
+        audit_go_mod_impl,
+        audit_python_imports_impl,
+        audit_python_manifest_impl,
+        audit_unit_test_isolation_impl,
+        fix_go_mod_impl,
+        is_external_local_path,
+        load_canonical_ports_from_ssot,
+    )
 
 # -----------------------------------------------------------------------------
 
@@ -165,131 +115,8 @@ class ComplianceAuditor:
     # -----------------------------------------------------------------------------------------------
 
     def audit_python_imports(self, file_path: Path, content: typeOptional[str] = None) -> typeList[typeDict[str, typeAny]]:
-        """
-        Audits a Python source file for strict adherence to the Bastien Granular Functional Import
-        and camelCase Aliasing rules:
-          1. No whole-module `import <pkg>` outside the top bootstrap block.
-          2. All stdlib/external `from <pkg> import <sym>` must be aliased in camelCase (`as <pkgSym>`).
-          3. All imports from the same module must be combined onto a single line.
-          4. Local/internal project imports must NOT be aliased.
-          5. Wildcard imports (`from <pkg> import *`) are strictly prohibited.
-        """
-        violations: typeList[typeDict[str, typeAny]] = []
-        if file_path.suffix.lower() != ".py":
-            return violations
-
-        if content is None:
-            try:
-                content = file_path.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
-                return violations
-
-        try:
-            tree = astParse(content, filename=str(file_path))
-        except SyntaxError:
-            return violations
-
-        squad_root = str(Path(__file__).resolve().parent.parent.parent)
-        if squad_root not in sysPath:
-            sysPath.insert(0, squad_root)
-        from src.lib.improved_transformer import CodeTransformer
-
-        # Identify line where bootstrap_microservice / ensure_virtualenv finishes (if entrypoint)
-        lines = content.splitlines()
-        bootstrap_end_line = 0
-        for idx, l in enumerate(lines, 1):
-            if any(k in l for k in ("bootstrap_microservice(", "ensure_import_paths(", "import src.bootstrap as bootstrap")):
-                bootstrap_end_line = idx
-
-        seen_from_modules: typeDict[str, int] = {}
-
-        for node in tree.body:
-            if isinstance(node, astImport):
-                # Allow `import os`, `import sys` inside entrypoint bootstrap block or `import src.bootstrap as bootstrap`
-                if node.lineno <= bootstrap_end_line:
-                    continue
-                for alias in node.names:
-                    if alias.name == "src.bootstrap" and alias.asname == "bootstrap":
-                        continue
-                    suggested_prefix = CodeTransformer.make_camel_alias(alias.name, "func")
-                    violations.append({
-                        "file": str(file_path),
-                        "line": node.lineno,
-                        "rule": "PYTHON_WHOLE_MODULE_IMPORT",
-                        "message": (
-                            f"Whole-module 'import {alias.name}' is prohibited outside bootstrap. "
-                            f"Use granular functional import with camelCase alias (e.g., 'from {alias.name} import func as {suggested_prefix}')."
-                        ),
-                    })
-            elif isinstance(node, astImportFrom):
-                if node.lineno <= bootstrap_end_line:
-                    continue
-                mod_name = node.module or ""
-                level = node.level or 0
-                is_internal = CodeTransformer.is_internal_module(mod_name, level)
-
-                full_mod_key = ("." * level) + mod_name
-                if full_mod_key in seen_from_modules:
-                    violations.append({
-                        "file": str(file_path),
-                        "line": node.lineno,
-                        "rule": "PYTHON_SEPARATE_MODULE_IMPORTS",
-                        "message": (
-                            f"Multiple 'from {full_mod_key} import ...' lines detected (previous on line {seen_from_modules[full_mod_key]}). "
-                            f"Combine all symbols from '{full_mod_key}' onto a single line."
-                        ),
-                    })
-                else:
-                    seen_from_modules[full_mod_key] = node.lineno
-
-                for alias in node.names:
-                    if alias.name == "*":
-                        violations.append({
-                            "file": str(file_path),
-                            "line": node.lineno,
-                            "rule": "PYTHON_WILDCARD_IMPORT",
-                            "message": f"Wildcard import 'from {full_mod_key} import *' is prohibited.",
-                        })
-                        continue
-
-                    if is_internal:
-                        if alias.asname is not None:
-                            violations.append({
-                                "file": str(file_path),
-                                "line": node.lineno,
-                                "rule": "PYTHON_LOCAL_IMPORT_ALIASED",
-                                "message": (
-                                    f"Internal import 'from {full_mod_key} import {alias.name} as {alias.asname}' must NOT be aliased. "
-                                    f"The camelCase aliasing rule applies strictly to external and standard libraries."
-                                ),
-                            })
-                    else:
-                        # Allow bootstrap helpers unaliased
-                        if alias.name in ("bootstrap_microservice", "init_microservice", "ensure_virtualenv", "prepend_venv_bin", "ensure_import_paths", "get_venv_python"):
-                            continue
-                        expected_alias = CodeTransformer.make_camel_alias(mod_name, alias.name)
-                        if not alias.asname:
-                            violations.append({
-                                "file": str(file_path),
-                                "line": node.lineno,
-                                "rule": "PYTHON_UNALIASED_IMPORT",
-                                "message": (
-                                    f"Unaliased import '{alias.name}' from '{mod_name}'. "
-                                    f"Use Bastien camelCase aliasing: 'from {mod_name} import {alias.name} as {expected_alias}'."
-                                ),
-                            })
-                        elif "_" in alias.asname or not alias.asname[0].islower() or not any(ch.isupper() for ch in alias.asname):
-                            violations.append({
-                                "file": str(file_path),
-                                "line": node.lineno,
-                                "rule": "PYTHON_UNALIASED_IMPORT",
-                                "message": (
-                                    f"Non-camelCase alias '{alias.asname}' for '{alias.name}' from '{mod_name}'. "
-                                    f"Use Bastien camelCase aliasing (e.g., 'as {expected_alias}')."
-                                ),
-                            })
-
-        return violations
+        """Audits a Python source file for Bastien Granular Functional Imports and camelCase aliasing."""
+        return audit_python_imports_impl(file_path, content=content)
 
     # -----------------------------------------------------------------------------
 
@@ -302,82 +129,7 @@ class ComplianceAuditor:
         lines: typeList[str],
     ) -> typeList[typeDict[str, typeAny]]:
         """Flags literal '/.dockerenv' references outside comments and docstrings."""
-        violations: typeList[typeDict[str, typeAny]] = []
-        target_literal = "/." + "dockerenv"
-        rule_msg = (
-            "Literal reference to '/.dockerenv' is prohibited. "
-            "Check environment variable DOCKER_ENV == \"true\" instead."
-        )
-
-        if target_literal not in content:
-            return violations
-
-        if ext == ".py":
-            try:
-                tree = astParse(content, filename=str(file_path))
-                docstring_node_ids = set()
-                for parent in astWalk(tree):
-                    if isinstance(parent, (astModule, astClassDef, astFunctionDef, astAsyncFunctionDef)):
-                        if parent.body and isinstance(parent.body[0], astExpr):
-                            val = parent.body[0].value
-                            if isinstance(val, astConstant) and isinstance(val.value, str):
-                                docstring_node_ids.add(id(val))
-
-                for node in astWalk(tree):
-                    if (
-                        isinstance(node, astConstant)
-                        and isinstance(node.value, str)
-                        and id(node) not in docstring_node_ids
-                        and target_literal in node.value
-                    ):
-                        violations.append({
-                            "file": str(file_path),
-                            "line": node.lineno,
-                            "rule": "DOCKERENV_PROHIBITED",
-                            "message": rule_msg,
-                        })
-                return violations
-            except SyntaxError:
-                pass
-
-        in_block_comment = False
-        for idx, line in enumerate(lines, 1):
-            stripped = line.strip()
-            if ext in (".py", ".sh"):
-                if stripped.startswith("#"):
-                    continue
-                code_part = reSplit(r"(?:^|\s)#", line, maxsplit=1)[0]
-                if target_literal in code_part:
-                    violations.append({
-                        "file": str(file_path),
-                        "line": idx,
-                        "rule": "DOCKERENV_PROHIBITED",
-                        "message": rule_msg,
-                    })
-                continue
-
-            # C-family / Go / Rust comment stripping
-            work = line
-            if in_block_comment:
-                if "*/" in work:
-                    work = work.split("*/", 1)[1]
-                    in_block_comment = False
-                else:
-                    continue
-            work = reSub(r"/\*.*?\*/", "", work)
-            if "/*" in work:
-                work = work.split("/*", 1)[0]
-                in_block_comment = True
-            work = reSub(r"(?<!:)//.*$", "", work)
-            if target_literal in work:
-                violations.append({
-                    "file": str(file_path),
-                    "line": idx,
-                    "rule": "DOCKERENV_PROHIBITED",
-                    "message": rule_msg,
-                })
-
-        return violations
+        return audit_dockerenv_prohibited_impl(file_path=file_path, ext=ext, content=content, lines=lines)
 
     # -----------------------------------------------------------------------------------------------
 
@@ -388,58 +140,7 @@ class ComplianceAuditor:
         content: str,
     ) -> typeList[typeDict[str, typeAny]]:
         """Bans platform-exclusive stdlib imports at module top-level (tree.body)."""
-        violations: typeList[typeDict[str, typeAny]] = []
-        try:
-            tree = astParse(content, filename=str(file_path))
-        except SyntaxError:
-            return violations
-
-        for node in tree.body:
-            if isinstance(node, astImport):
-                for alias in node.names:
-                    parts = alias.name.split(".")
-                    root_mod = parts[0]
-                    is_banned_mod = root_mod in PLATFORM_EXCLUSIVE_MODULES
-                    is_banned_os = root_mod == "os" and len(parts) > 1 and parts[1] in PLATFORM_EXCLUSIVE_OS_SYMBOLS
-                    if is_banned_mod or is_banned_os:
-                        violations.append({
-                            "file": str(file_path),
-                            "line": node.lineno,
-                            "rule": "CROSS_OS_TOP_LEVEL_IMPORT",
-                            "message": (
-                                f"Platform-exclusive top-level import '{alias.name}' breaks cross-OS compatibility. "
-                                f"Defer import inside a platform guard (e.g., if sysPlatform == 'win32':) or function scope."
-                            ),
-                        })
-            elif isinstance(node, astImportFrom):
-                if (node.level or 0) > 0:
-                    continue
-                mod_name = node.module or ""
-                root_mod = mod_name.split(".")[0]
-                if root_mod in PLATFORM_EXCLUSIVE_MODULES:
-                    violations.append({
-                        "file": str(file_path),
-                        "line": node.lineno,
-                        "rule": "CROSS_OS_TOP_LEVEL_IMPORT",
-                        "message": (
-                            f"Platform-exclusive top-level import from '{mod_name}' breaks cross-OS compatibility. "
-                            f"Defer import inside a platform guard (e.g., if sysPlatform == 'win32':) or function scope."
-                        ),
-                    })
-                elif mod_name == "os":
-                    for alias in node.names:
-                        if alias.name in PLATFORM_EXCLUSIVE_OS_SYMBOLS:
-                            violations.append({
-                                "file": str(file_path),
-                                "line": node.lineno,
-                                "rule": "CROSS_OS_TOP_LEVEL_IMPORT",
-                                "message": (
-                                    f"Platform-exclusive top-level import 'from os import {alias.name}' breaks cross-OS compatibility. "
-                                    f"Defer import inside a platform guard (e.g., if sysPlatform == 'win32':) or function scope."
-                                ),
-                            })
-
-        return violations
+        return audit_cross_os_top_level_imports_impl(file_path=file_path, content=content)
 
     # -----------------------------------------------------------------------------
 
@@ -450,412 +151,45 @@ class ComplianceAuditor:
         content: str,
         lines: typeList[str],
     ) -> typeList[typeDict[str, typeAny]]:
-        """
-        Audits a go.mod file for local filesystem replace directives.
-        In Go multi-repo architectures, local sibling dependencies must be resolved via
-        workspace root go.work, never committed as relative replace directives which break
-        standalone CI, Docker builds, and external consumer packages.
-        """
-        violations: typeList[typeDict[str, typeAny]] = []
-        in_replace_block = False
-
-        for idx, line in enumerate(lines, 1):
-            stripped = line.strip()
-            if stripped.startswith("//"):
-                continue
-            if stripped.startswith("replace ("):
-                in_replace_block = True
-                continue
-            if in_replace_block:
-                if stripped == ")":
-                    in_replace_block = False
-                    continue
-                if "=>" in stripped:
-                    parts = stripped.split("=>", 1)
-                    target = parts[0].strip()
-                    dest = parts[1].strip()
-                    if dest.startswith(".") or dest.startswith("/") or "\\" in dest:
-                        violations.append({
-                            "file": str(file_path),
-                            "line": idx,
-                            "rule": "GO_LOCAL_REPLACE_POLLUTION",
-                            "message": (
-                                f"Local filesystem replace directive detected in go.mod ('{target} => {dest}'). "
-                                f"Pushing this to GitHub breaks standalone CI/Docker builds. "
-                                f"Rely on root go.work for local resolution instead of committing replace directives."
-                            ),
-                        })
-                continue
-
-            if stripped.startswith("replace ") and "=>" in stripped:
-                parts = stripped.split("=>", 1)
-                target = parts[0].replace("replace", "").strip()
-                dest = parts[1].strip()
-                if dest.startswith(".") or dest.startswith("/") or "\\" in dest:
-                    violations.append({
-                        "file": str(file_path),
-                        "line": idx,
-                        "rule": "GO_LOCAL_REPLACE_POLLUTION",
-                        "message": (
-                            f"Local filesystem replace directive detected in go.mod ('{target} => {dest}'). "
-                            f"Pushing this to GitHub breaks standalone CI/Docker builds. "
-                            f"Rely on root go.work for local resolution instead of committing replace directives."
-                        ),
-                    })
-
-        return violations
+        """Audits a go.mod file for local filesystem replace directives."""
+        return audit_go_mod_impl(file_path=file_path, content=content, lines=lines)
 
     # -----------------------------------------------------------------------------------------------
 
     @staticmethod
     def _is_external_local_path(dep_path: str) -> bool:
         """Returns True if a manifest path escapes the repository root or uses an absolute/Windows path."""
-        cleaned = dep_path.strip()
-        return (
-            cleaned.startswith("..")
-            or cleaned.startswith("/")
-            or cleaned.startswith("~")
-            or "\\" in cleaned
-            or "/../" in cleaned
-            or cleaned.startswith("./..")
-        )
+        return is_external_local_path(dep_path)
 
     # -----------------------------------------------------------------------------------------------
 
     def audit_cargo_toml(self, file_path: Path) -> typeList[typeDict[str, typeAny]]:
-        """
-        Audits a Cargo.toml file for local filesystem path dependencies in dependency or [patch] sections.
-        Ignores non-dependency sections such as [[bin]], [[example]], [lib], and [package].
-        """
-        violations: typeList[typeDict[str, typeAny]] = []
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            return violations
-
-        current_section = ""
-        in_dep_section = False
-
-        for idx, line in enumerate(content.splitlines(), 1):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-
-            section_match = reMatch(r"^(\[\[?)\s*(.+?)\s*(\]\]?)\s*(?:#.*)?$", stripped)
-            if section_match:
-                brackets = section_match.group(1)
-                current_section = section_match.group(2).strip()
-                sec_lower = current_section.lower()
-                if brackets == "[[":
-                    in_dep_section = False
-                else:
-                    in_dep_section = (
-                        sec_lower in ("dependencies", "dev-dependencies", "build-dependencies", "workspace.dependencies", "patch")
-                        or sec_lower.startswith(("patch.", "dependencies.", "dev-dependencies.", "build-dependencies.", "workspace.dependencies."))
-                        or sec_lower.endswith((".dependencies", ".dev-dependencies", ".build-dependencies"))
-                        or any(tok in sec_lower for tok in (".dependencies.", ".dev-dependencies.", ".build-dependencies."))
-                    )
-                continue
-
-            if not in_dep_section:
-                continue
-
-            path_match = reSearch(r"""(?<![a-zA-Z0-9_])path\s*=\s*(["'])([^"']+)\1""", stripped)
-            if path_match:
-                dep_path = path_match.group(2).strip()
-                if self._is_external_local_path(dep_path):
-                    violations.append({
-                        "file": str(file_path),
-                        "line": idx,
-                        "rule": "RUST_LOCAL_PATH_POLLUTION",
-                        "message": (
-                            f"Local filesystem path dependency detected in Cargo.toml ('{dep_path}' in [{current_section}]). "
-                            f"Pushing this to GitHub breaks standalone CI/Docker builds. "
-                            f"Use canonical git = 'https://github.com/Bastien-Antigravity/...' in Cargo.toml and rely on workspace root .cargo/config.toml paths override for local resolution."
-                        ),
-                    })
-
-        return violations
+        """Audits a Cargo.toml file for local filesystem path dependencies."""
+        return audit_cargo_toml_impl(file_path)
 
     # -----------------------------------------------------------------------------------------------
 
     def audit_python_manifest(self, file_path: Path) -> typeList[typeDict[str, typeAny]]:
-        """
-        Audits pyproject.toml and requirements*.txt manifests for local filesystem dependency paths
-        that would break standalone CI or Docker builds.
-        """
-        violations: typeList[typeDict[str, typeAny]] = []
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            return violations
-
-        filename = file_path.name
-        is_requirements = filename.startswith("requirements") and filename.endswith(".txt")
-        is_pyproject = filename == "pyproject.toml"
-        if not (is_requirements or is_pyproject):
-            return violations
-
-        current_section = ""
-        for idx, line in enumerate(content.splitlines(), 1):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-
-            if is_requirements:
-                code_part = reSplit(r"(?:^|\s)#", stripped, maxsplit=1)[0].strip()
-                if not code_part:
-                    continue
-                has_local_editable = bool(reSearch(r"(?:^|\s)(?:-e|--editable)(?:\s*=|\s+)(?:\.\.(?:[/\\]|$)|[/~]|file://)", code_part))
-                has_file_uri = "file://" in code_part
-                has_local_at_ref = bool(reSearch(r"@\s*(?:\.\.(?:[/\\]|$)|[/~]|file://)", code_part))
-                starts_with_local_path = code_part.startswith(("../", "..\\", "/Users/", "/", "~/", "~\\"))
-                if has_local_editable or has_file_uri or has_local_at_ref or starts_with_local_path:
-                    violations.append({
-                        "file": str(file_path),
-                        "line": idx,
-                        "rule": "PYTHON_LOCAL_PATH_POLLUTION",
-                        "message": (
-                            f"Local filesystem dependency path detected in Python manifest ('{code_part}'). "
-                            f"Pushing this to GitHub breaks standalone CI/Docker builds. "
-                            f"Use canonical 'git+https://github.com/Bastien-Antigravity/...' URLs and rely on bootstrap_microservice / _bastien_workspace.pth for local workspace resolution."
-                        ),
-                    })
-                continue
-
-            # pyproject.toml checks
-            section_match = reMatch(r"^(\[\[?)\s*(.+?)\s*(\]\]?)\s*(?:#.*)?$", stripped)
-            if section_match:
-                current_section = section_match.group(2).strip().lower()
-                continue
-
-            has_file_uri = "file://" in stripped
-            has_local_at_ref = bool(reSearch(r"@\s*(?:\.\.(?:[/\\]|$)|[/~])", stripped))
-            path_match = reSearch(r"""(?<![a-zA-Z0-9_])path\s*=\s*(["'])([^"']+)\1""", stripped)
-            has_external_path = bool(path_match and self._is_external_local_path(path_match.group(2)))
-            if has_file_uri or has_local_at_ref or has_external_path:
-                detail = path_match.group(2).strip() if has_external_path else stripped
-                section_note = f" in [{current_section}]" if current_section else ""
-                violations.append({
-                    "file": str(file_path),
-                    "line": idx,
-                    "rule": "PYTHON_LOCAL_PATH_POLLUTION",
-                    "message": (
-                        f"Local filesystem dependency path detected in Python manifest ('{detail}'{section_note}). "
-                        f"Pushing this to GitHub breaks standalone CI/Docker builds. "
-                        f"Use canonical 'git+https://github.com/Bastien-Antigravity/...' URLs and rely on bootstrap_microservice / _bastien_workspace.pth for local workspace resolution."
-                    ),
-                })
-
-        return violations
+        """Audits pyproject.toml and requirements*.txt manifests for local filesystem dependency paths."""
+        return audit_python_manifest_impl(file_path)
 
     # -----------------------------------------------------------------------------------------------
 
     def audit_cmake_lists(self, file_path: Path) -> typeList[typeDict[str, typeAny]]:
-        """
-        Audits a service CMakeLists.txt for local path pollution that breaks standalone CI/Docker builds.
-        Exempts microservice-toolbox/cpp/CMakeLists.txt itself where relative library hints are fallbacks.
-        """
-        violations: typeList[typeDict[str, typeAny]] = []
-        parts = file_path.parts
-        if len(parts) >= 3 and parts[-3:] == ("microservice-toolbox", "cpp", "CMakeLists.txt"):
-            return violations
-
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            return violations
-
-        has_fetchcontent = "FetchContent_Declare" in content and "GIT_REPOSITORY" in content
-        if_depth = 0
-
-        for idx, line in enumerate(content.splitlines(), 1):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-
-            code_part = reSplit(r"(?:^|\s)#", line, maxsplit=1)[0].strip()
-            if not code_part:
-                continue
-
-            if reMatch(r"^\s*if\s*\(", code_part, flags=reIgnoreCase):
-                if_depth += 1
-                continue
-            if reMatch(r"^\s*endif\s*\(", code_part, flags=reIgnoreCase):
-                if_depth = max(0, if_depth - 1)
-                continue
-
-            has_local_subdir = bool(reSearch(r"\badd_subdirectory\s*\(\s*[\"']?(?:\.\.[/\\]|/)", code_part, flags=reIgnoreCase))
-            if has_local_subdir and (if_depth == 0 or not has_fetchcontent):
-                violations.append({
-                    "file": str(file_path),
-                    "line": idx,
-                    "rule": "CPP_LOCAL_PATH_POLLUTION",
-                    "message": (
-                        f"Unconditional local add_subdirectory detected in CMakeLists.txt ('{code_part}'). "
-                        f"Pushing this to GitHub breaks standalone CI/Docker builds. "
-                        f"Use local-first FETCHCONTENT_SOURCE_DIR_* discovery with FetchContent_Declare GitHub fallback."
-                    ),
-                })
-                continue
-
-            if "/Users/" in code_part:
-                violations.append({
-                    "file": str(file_path),
-                    "line": idx,
-                    "rule": "CPP_LOCAL_PATH_POLLUTION",
-                    "message": (
-                        f"Hardcoded machine-specific '/Users/' path detected in CMakeLists.txt ('{code_part}'). "
-                        f"Use local-first FETCHCONTENT_SOURCE_DIR_* discovery and HINTS with FetchContent_Declare GitHub fallback."
-                    ),
-                })
-
-        return violations
+        """Audits a service CMakeLists.txt for local path pollution."""
+        return audit_cmake_lists_impl(file_path)
 
     # -----------------------------------------------------------------------------------------------
 
     def audit_dockerfile(self, file_path: Path) -> typeList[typeDict[str, typeAny]]:
-        """
-        Audits a Dockerfile for ecosystem baseline runtime pinning (Go 1.25, Python 3.12, Rust 1.91,
-        Alpine 3.20), OCI source labels, VERSION.txt packaging, and go.work workspace initialization
-        when cloning sibling Go modules.
-        """
-        violations: typeList[typeDict[str, typeAny]] = []
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            return violations
-
-        lines = content.splitlines()
-        has_oci_label = False
-        clones_toolbox = "/workspace/microservice-toolbox" in content
-        has_gowork_init = "go work init" in content
-
-        for idx, line in enumerate(lines, 1):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-
-            if "org.opencontainers.image.source" in stripped:
-                has_oci_label = True
-
-            from_match = reMatch(r"^FROM\s+([^\s]+)", stripped, flags=reIgnoreCase)
-            if from_match:
-                image_ref = from_match.group(1)
-                if image_ref.startswith("golang:") and not image_ref.startswith("golang:1.25"):
-                    violations.append({
-                        "file": str(file_path),
-                        "line": idx,
-                        "rule": "DOCKERFILE_RUNTIME_PIN_DRIFT",
-                        "message": f"Go image '{image_ref}' violates Fixed Version Rule (must pin to golang:1.25*).",
-                    })
-                elif image_ref.startswith("python:") and not image_ref.startswith("python:3.12"):
-                    violations.append({
-                        "file": str(file_path),
-                        "line": idx,
-                        "rule": "DOCKERFILE_RUNTIME_PIN_DRIFT",
-                        "message": f"Python image '{image_ref}' violates Fixed Version Rule (must pin to python:3.12*).",
-                    })
-                elif image_ref.startswith("rust:") and not image_ref.startswith("rust:1.91"):
-                    violations.append({
-                        "file": str(file_path),
-                        "line": idx,
-                        "rule": "DOCKERFILE_RUNTIME_PIN_DRIFT",
-                        "message": f"Rust image '{image_ref}' violates Fixed Version Rule (must pin to rust:1.91*).",
-                    })
-                elif image_ref.startswith("alpine:") and not image_ref.startswith("alpine:3.20"):
-                    violations.append({
-                        "file": str(file_path),
-                        "line": idx,
-                        "rule": "DOCKERFILE_RUNTIME_PIN_DRIFT",
-                        "message": f"Alpine base '{image_ref}' violates Fixed Version Rule (must pin to alpine:3.20).",
-                    })
-
-            if clones_toolbox and "GOWORK=off" in stripped:
-                violations.append({
-                    "file": str(file_path),
-                    "line": idx,
-                    "rule": "DOCKERFILE_GOWORK_DISABLED",
-                    "message": (
-                        "Dockerfile clones sibling Go modules into /workspace/* but disables go.work via GOWORK=off. "
-                        "Initialize go.work with 'go work init' so cloned develop modules are used."
-                    ),
-                })
-
-        is_helper_or_test_dockerfile = (
-            file_path.name != "Dockerfile"
-            or "scripts" in file_path.parts
-            or "00-Environment" in file_path.parts
-            or "sandbox-testing" in file_path.parts
-        )
-        if not has_oci_label and not is_helper_or_test_dockerfile:
-            violations.append({
-                "file": str(file_path),
-                "line": 1,
-                "rule": "DOCKERFILE_MISSING_OCI_LABEL",
-                "message": "Dockerfile is missing 'LABEL org.opencontainers.image.source=\"https://github.com/Bastien-Antigravity/...\"' for GHCR package linkage.",
-            })
-
-        if clones_toolbox and not has_gowork_init:
-            violations.append({
-                "file": str(file_path),
-                "line": 1,
-                "rule": "DOCKERFILE_MISSING_GOWORK",
-                "message": (
-                    "Dockerfile clones sibling Go repositories into /workspace/* without running 'go work init'. "
-                    "Because go.mod has no local replace directives, 'go work init' is required to resolve cloned /workspace modules."
-                ),
-            })
-
-        return violations
+        """Audits a Dockerfile for runtime pinning, OCI labels, and go.work initialization."""
+        return audit_dockerfile_impl(file_path)
 
     # -----------------------------------------------------------------------------------------------
 
     def audit_github_workflow(self, file_path: Path) -> typeList[typeDict[str, typeAny]]:
-        """
-        Audits .github/workflows/*.yml files in consumer repositories to ensure mandatory
-        [FLEET-ARCHITECT] and Sync-ID headers and delegation to centralized reusable workflows
-        in fleet-operation-brain (master-ci.yml / master-docker-publish.yml).
-        """
-        violations: typeList[typeDict[str, typeAny]] = []
-        parts = file_path.parts
-        if "05-Fleet-Operation" in parts or "04-Templates" in parts:
-            return violations
-
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            return violations
-
-        filename = file_path.name
-        if "[FLEET-ARCHITECT]" not in content or "Sync-ID:" not in content:
-            violations.append({
-                "file": str(file_path),
-                "line": 1,
-                "rule": "WORKFLOW_HEADER_MISSING",
-                "message": (
-                    f"GitHub workflow '{filename}' is missing mandatory '# [FLEET-ARCHITECT]' or '# Sync-ID:' governance headers."
-                ),
-            })
-
-        if filename == "ci.yml":
-            if "Bastien-Antigravity/fleet-operation-brain/.github/workflows/master-ci.yml" not in content:
-                violations.append({
-                    "file": str(file_path),
-                    "line": 1,
-                    "rule": "WORKFLOW_NOT_DELEGATED",
-                    "message": "ci.yml must delegate exclusively to 'Bastien-Antigravity/fleet-operation-brain/.github/workflows/master-ci.yml@develop'.",
-                })
-        elif filename == "docker-publish.yml":
-            if "Bastien-Antigravity/fleet-operation-brain/.github/workflows/master-docker-publish.yml" not in content:
-                violations.append({
-                    "file": str(file_path),
-                    "line": 1,
-                    "rule": "WORKFLOW_NOT_DELEGATED",
-                    "message": "docker-publish.yml must delegate to centralized 'Bastien-Antigravity/fleet-operation-brain/.github/workflows/master-docker-publish.yml@develop'.",
-                })
-
-        return violations
+        """Audits .github/workflows/*.yml files for governance headers and master workflow delegation."""
+        return audit_github_workflow_impl(file_path)
 
     # -----------------------------------------------------------------------------------------------
 
@@ -867,123 +201,14 @@ class ComplianceAuditor:
         content: str,
         lines: typeList[str],
     ) -> typeList[typeDict[str, typeAny]]:
-        """
-        Audits unit test files outside sandbox-testing to ensure they are 100% self-contained
-        in single-repository GitHub Actions checkouts (no unguarded sibling repo reads or
-        un-fixture'd LoadConfig("standalone") calls that rely on the standalone.yaml symlink).
-        """
-        violations: typeList[typeDict[str, typeAny]] = []
-        if "sandbox-testing" in file_path.parts:
-            return violations
-
-        # 1. Go unit test calling toolbox_config.LoadConfig("standalone" and expecting pre-populated disk config/secrets without a fixture
-        if ext == ".go" and 'LoadConfig("standalone"' in content:
-            expects_disk_secrets_or_local = (
-                "DecryptSecret(" in content
-                and "CONFIG_PATH" not in content
-                and "TempDir" not in content
-            )
-            if expects_disk_secrets_or_local:
-                for idx, line in enumerate(lines, 1):
-                    if 'LoadConfig("standalone"' in line and not line.strip().startswith("//"):
-                        violations.append({
-                            "file": str(file_path),
-                            "line": idx,
-                            "rule": "UNIT_TEST_STANDALONE_SYMLINK_DEPENDENCY",
-                            "message": (
-                                "Unit test calls LoadConfig(\"standalone\", ...) and DecryptSecret(...) without a self-contained CONFIG_PATH temp fixture. "
-                                "In GitHub Actions single-repo checkouts, the standalone.yaml symlink to ../docker-deployment is broken "
-                                "and ~/.bastien/keys/private.pem is absent. Create a temp YAML via t.TempDir() + t.Setenv(\"CONFIG_PATH\", ...) "
-                                "or move multi-repo scenario tests to sandbox-testing."
-                            ),
-                        })
-
-        # 2. Unguarded sibling repository file reads in JS/Go/Python unit tests
-        sibling_escape_re = reCompile(
-            r"""(?:readFileSync|ReadFile|open)\s*\([^)]*(?:\.\./){2,}(?:config-server|watchdog-agent|notif-server|log-server|tele-remote|web-interface|docker-deployment|obsidian-brain)/"""
-        )
-        has_existence_guard = any(g in content for g in ("existsSync", "os.Stat", "osPathExists", ".exists()"))
-        if not has_existence_guard:
-            for idx, line in enumerate(lines, 1):
-                if sibling_escape_re.search(line):
-                    violations.append({
-                        "file": str(file_path),
-                        "line": idx,
-                        "rule": "UNIT_TEST_CROSS_REPO_LEAK",
-                        "message": (
-                            "Unit test directly reads files from a sibling repository ('../../<repo>/...') without an existence guard. "
-                            "Single-repo GitHub Actions checkouts do not contain sibling repositories. "
-                            "Move cross-repository tests to sandbox-testing or guard with an existence check."
-                        ),
-                    })
-
-        return violations
+        """Audits unit test files outside sandbox-testing for single-repo CI self-containment."""
+        return audit_unit_test_isolation_impl(file_path=file_path, ext=ext, content=content, lines=lines)
 
     # -----------------------------------------------------------------------------------------------
 
     def fix_go_mod(self, file_path: Path) -> bool:
-        """
-        Safely strips local filesystem replace directives from go.mod.
-        Preserves module version replaces (e.g., replace pkg => pkg v1.2.0).
-        Returns True if modifications were made.
-        """
-        try:
-            content = file_path.read_text(encoding="utf-8")
-        except Exception:
-            return False
-
-        lines = content.splitlines()
-        new_lines: typeList[str] = []
-        modified = False
-        in_replace_block = False
-        replace_block_lines: typeList[str] = []
-
-        for line in lines:
-            stripped = line.strip()
-            if stripped.startswith("replace ("):
-                in_replace_block = True
-                replace_block_lines = []
-                continue
-
-            if in_replace_block:
-                if stripped == ")":
-                    in_replace_block = False
-                    kept = []
-                    for r_line in replace_block_lines:
-                        r_stripped = r_line.strip()
-                        if "=>" in r_stripped and not r_stripped.startswith("//"):
-                            parts = r_stripped.split("=>", 1)
-                            dest = parts[1].strip()
-                            if dest.startswith(".") or dest.startswith("/") or "\\" in dest:
-                                modified = True
-                                continue
-                        kept.append(r_line)
-                    if kept:
-                        new_lines.append("replace (")
-                        new_lines.extend(kept)
-                        new_lines.append(")")
-                    else:
-                        modified = True
-                        if new_lines and new_lines[-1] == "":
-                            new_lines.pop()
-                    continue
-                else:
-                    replace_block_lines.append(line)
-                    continue
-
-            if stripped.startswith("replace ") and "=>" in stripped and not stripped.startswith("//"):
-                parts = stripped.split("=>", 1)
-                dest = parts[1].strip()
-                if dest.startswith(".") or dest.startswith("/") or "\\" in dest:
-                    modified = True
-                    continue
-
-            new_lines.append(line)
-
-        if modified:
-            result = "\n".join(new_lines).rstrip() + "\n"
-            file_path.write_text(result, encoding="utf-8")
-        return modified
+        """Safely strips local filesystem replace directives from go.mod."""
+        return fix_go_mod_impl(file_path)
 
     # -----------------------------------------------------------------------------
 
@@ -1060,7 +285,8 @@ class ComplianceAuditor:
             "schemas" in file_path.parts
         )
 
-        if is_generated or filename == "validate_compliance.py":
+        is_compliance_rule_module = "auditing" in file_path.parts and "compliance" in file_path.parts
+        if is_generated or filename == "validate_compliance.py" or is_compliance_rule_module:
             return violations
 
         is_library_repo = any(lib in file_path.parts for lib in ("microservice-toolbox", "distributed-config", "safe-socket", "universal-logger", "flexible-logger"))

@@ -135,3 +135,124 @@ class TestFleetCommanderTopology(unittest.TestCase):
         self.assertTrue(rust_ok)
         self.assertTrue(any("Would bump" in action and "a004ca0aad62" in action for _, action in steps))
         self.assertTrue(any("Would update" in action and "a004ca0aad62" in action for _, action in steps))
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_parent_vault_sorts_after_all_submodules_and_before_sandbox(self) -> None:
+        """obsidian-brain must sort after all Tier 3 submodules (even z-prefixed) and before sandbox-testing."""
+        shuffled = [
+            "sandbox-testing",
+            "obsidian-brain",
+            "obsidian-brain/z-future-module",
+            "obsidian-brain/08-Squad-Agent",
+            "web-interface",
+        ]
+        ordered = self.commander._sort_repos_topologically(repos=shuffled)
+        names = [Path(r).name for r in ordered]
+        self.assertLess(names.index("08-Squad-Agent"), names.index("obsidian-brain"))
+        self.assertLess(names.index("z-future-module"), names.index("obsidian-brain"))
+        self.assertLess(names.index("web-interface"), names.index("obsidian-brain"))
+        self.assertLess(names.index("obsidian-brain"), names.index("sandbox-testing"))
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_active_workspace_expansion_includes_vault_submodules(self) -> None:
+        """When obsidian-brain is in active workspaces, registered obsidian-brain/* submodules are included."""
+        matched = self.commander._match_active_repos(active_names={"obsidian-brain", "safe-socket"})
+        self.assertIn("safe-socket", matched)
+        self.assertIn("obsidian-brain", matched)
+        self.assertIn("obsidian-brain/08-Squad-Agent", matched)
+        self.assertIn("obsidian-brain/09-RAG-Engine", matched)
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_sovereignty_vault_root_and_code_block_placeholders(self) -> None:
+        """Sovereignty resolves obsidian-brain as vault_root, validates quick-overview on 08-Squad-Agent, and ignores backticked {{end}}."""
+        from src.lib.sovereignty import Sovereignty
+
+        engine = Sovereignty(workspace_root=self.tmp_dir)
+        self.assertEqual(engine.vault_root.name, "obsidian-brain")
+
+        squad_mock = self.tmp_dir / "08-Squad-Agent"
+        qo = squad_mock / "quick-overview"
+        qo.mkdir(parents=True)
+        for fn in ("Architecture-Overview.md", "Features-Behavior.md", "Testing-Playbook.md", "General-Misc.md"):
+            (qo / fn).write_text("# Doc\n", encoding="utf-8")
+        self.assertTrue(engine.validate_isolation_zone(squad_mock, "08-Squad-Agent"))
+
+        engine.errors.clear()
+        engine.validate_placeholders("Suppressed header via `{{define \"h\"}}{{end}}`.\n```go\n{{end}}\n```\n", "AI-Session-State.md")
+        self.assertEqual(engine.errors, [])
+
+        engine.validate_placeholders("Unresolved {{microservice}} in prose.", "AI-Init.md")
+        self.assertEqual(len(engine.errors), 1)
+        self.assertIn("{{microservice}}", engine.errors[0])
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_worktree_safety_pem_block_detection_and_dry_run_pending_upstream(self) -> None:
+        """audit_worktree_safety blocks real PEM private keys without flagging scanner/mock code, and dry-run defers build on unpushed upstream."""
+        from src.fleet.git_ops import audit_worktree_safety
+
+        # 1. Scanner source itself and short mock string literals must pass
+        squad_root = SQUAD_AGENT_DIR
+        self.assertTrue(
+            audit_worktree_safety(
+                commander=self.commander,
+                repo_path=squad_root,
+                repo_name="08-Squad-Agent",
+                status_out=" M src/fleet/git_ops.py\n",
+            )
+        )
+
+        mock_repo = self.tmp_dir / "pem_check"
+        mock_repo.mkdir(parents=True)
+        (mock_repo / "mock.js").write_text(
+            "const k = '-----BEGIN RSA " + "PRIVATE KEY-----\\nPRIV\\n-----END RSA " + "PRIVATE KEY-----';\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(
+            audit_worktree_safety(
+                commander=self.commander,
+                repo_path=mock_repo,
+                repo_name="pem_check",
+                status_out="?? mock.js\n",
+            )
+        )
+
+        # 2. A real multi-line PEM private key block MUST be blocked
+        pem_body = "MIIEpAIBAAKCAQEA" + ("A" * 80) + "\n"
+        (mock_repo / "leaked.txt").write_text(
+            "-----BEGIN RSA " + "PRIVATE KEY-----\n" + pem_body + "-----END RSA " + "PRIVATE KEY-----\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(
+            audit_worktree_safety(
+                commander=self.commander,
+                repo_path=mock_repo,
+                repo_name="pem_check",
+                status_out="?? leaked.txt\n",
+            )
+        )
+
+        # 3. Fleet dry-run defers GOWORK=off build when upstream library has unpushed local changes
+        dc_dir = self.tmp_dir / "distributed-config"
+        dc_dir.mkdir(parents=True)
+        same_sha = "2a4f4de20a0f2a4f4de20a0f2a4f4de20a0f2a4f"
+        (dc_dir / "go.mod").write_text(
+            "module github.com/Bastien-Antigravity/distributed-config\n\n"
+            "go 1.25.4\n\n"
+            f"require github.com/Bastien-Antigravity/safe-socket v0.0.2-0.20261123230542-{same_sha[:12]}\n",
+            encoding="utf-8",
+        )
+        steps = []
+        with patch.object(self.commander, "_step", side_effect=lambda r, a: steps.append((r, a))), \
+             patch.object(self.commander, "_run_command", side_effect=AssertionError("go build must be deferred")):
+            ok = self.commander._sync_repo_go_manifests(
+                repo_path=dc_dir,
+                repo_name="distributed-config",
+                upstream_shas={"safe-socket": (same_sha, same_sha, True)},
+            )
+        self.assertTrue(ok)
+        self.assertTrue(any("pending safe-socket push" in action for _, action in steps))
+        self.assertTrue(any("Standalone GOWORK=off build deferred" in action for _, action in steps))

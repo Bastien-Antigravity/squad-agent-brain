@@ -23,44 +23,46 @@ KEY PARAMETERS:
 - domain_workspace_root: Optional external domain workspace directory root.
 """
 
-from ast import AsyncFunctionDef as astAsyncFunctionDef, FunctionDef as astFunctionDef, parse as astParse, walk as astWalk
-from asyncio import get_running_loop as asyncioGetRunningLoop, sleep as asyncioSleep, to_thread as asyncioToThread
+from asyncio import get_running_loop as asyncioGetRunningLoop, to_thread as asyncioToThread
 from contextvars import ContextVar as ctxContextVar
 from json import dumps as jsonDumps
-from os import environ as osEnviron, fsync as osFsync, getenv as osGetenv, walk as osWalk
+from os import environ as osEnviron, getenv as osGetenv, walk as osWalk
 from pathlib import Path as pathPath
-from re import findall as reFindall, search as reSearch, split as reSplit, sub as reSub
+from re import findall as reFindall, search as reSearch
 from shlex import split as shlexSplit
 from subprocess import TimeoutExpired as subprocessTimeoutExpired, run as subprocessRun
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Set as typeSet, Tuple as typeTuple
 from google import genai as googleGenai
 from google.genai import errors as googleGenaiErrors, types as googleGenaiTypes
-from yaml import safe_load as yamlSafeLoad
 
 from src.interfaces import SquadEventBus
 from src.lib.memory import RAGMemoryStore
 from src.lib.orchestration_lib import resolve_vault_and_workspace
+from .agent_tools import (
+    _fold_generic_code,
+    _fold_python_code,
+    edit_workspace_file,
+    execute_shell_command,
+    list_workspace_files,
+    query_rag_engine,
+    read_workspace_file,
+    write_workspace_file,
+)
+from .mock_responder import run_mock_think_and_respond
+from .workspace_discovery import (
+    _BLOCKED_WORKSPACE_ROOTS,
+    _PROTECTED_SANDBOX_FILENAMES,
+    _RESERVED_PRIMARY_BRAINS,
+    _infer_domain_vault_path,
+    _parse_extra_workspaces_env,
+    discover_registered_domain_workspaces,
+    is_valid_domain_workspace,
+    slugify_role_name,
+    validate_mutation_target,
+    write_atomic_synced,
+)
 
 # -----------------------------------------------------------------------------------------------
-
-_BLOCKED_WORKSPACE_ROOTS = frozenset({
-    pathPath("/"),
-    pathPath("/etc"),
-    pathPath("/private/etc"),
-    pathPath("/var"),
-    pathPath("/private/var"),
-    pathPath("/usr"),
-    pathPath("/bin"),
-    pathPath("/sbin"),
-    pathPath("/System"),
-    pathPath("/Library"),
-    pathPath("/dev"),
-    pathPath("/proc"),
-    pathPath("/sys"),
-    pathPath("/root"),
-})
-
-_RESERVED_PRIMARY_BRAINS = frozenset({"obsidian-brain", "root", "main"})
 
 _READ_ONLY_ROLES = frozenset({
     "orchestrator",
@@ -93,14 +95,6 @@ _BLOCKED_IN_WORKTREE_TOOLS = frozenset({
     "purge_brain_index",
     "record_strategic_milestone",
     "probe_service_health",
-})
-
-_PROTECTED_SANDBOX_FILENAMES = frozenset({
-    "version.txt",
-    "standalone.yaml",
-    ".env",
-    "docker-compose.yaml",
-    "docker-compose.yml",
 })
 
 _SANDBOX_SHELL_META_CHARS = (";", "&&", "||", "|", "`", "$(", ">", "<", "\n", "\r")
@@ -140,330 +134,6 @@ _AUDITED_FILENAMES = frozenset({
 _AUDITED_EXTENSIONS = frozenset({
     ".py", ".go", ".rs", ".cpp", ".c", ".cc", ".h", ".hpp", ".js", ".html", ".capnp", ".proto",
 })
-
-# -----------------------------------------------------------------------------------------------
-
-
-def query_rag_engine(query: str, brain_id: str = "") -> str:
-    """
-    Queries the central RAG engine to retrieve architectural guidelines,
-    codebase design patterns, or strategic decision history.
-
-    Args:
-        query: The semantic search query (e.g. 'REST API design standard').
-        brain_id: Optional target brain namespace filter (e.g. 'obsidian-brain', 'trading-brain').
-    """
-    return ""
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def list_workspace_files(path: str = ".") -> str:
-    """
-    Lists relative file paths inside a directory of the active workspace so the agent
-    can discover exact filenames without guessing paths.
-
-    Args:
-        path: Relative directory path from workspace root (e.g. '.' or 'notif-server').
-    """
-    return ""
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def read_workspace_file(path: str, fold_bodies: bool = False) -> str:
-    """
-    Reads the contents of a file in the active workspace directory.
-
-    Args:
-        path: Relative path to the file from workspace root (e.g. 'src/core/controller.py').
-        fold_bodies: Whether to collapse large function and class bodies to save tokens (default False).
-    """
-    return ""
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def edit_workspace_file(path: str, target: str, replacement: str) -> str:
-    """
-    Replaces an exact contiguous string block inside an existing file in the active workspace.
-    Prefer this surgical tool over write_workspace_file when modifying existing files.
-
-    Args:
-        path: Relative path to the existing file from workspace root.
-        target: Exact character sequence in the file to replace (including indentation).
-        replacement: Complete drop-in replacement text for target.
-    """
-    return ""
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def write_workspace_file(path: str, content: str) -> str:
-    """
-    Writes or edits the contents of a file in the active workspace directory.
-
-    Args:
-        path: Relative path to the file from workspace root.
-        content: Complete contents to write to the file.
-    """
-    return ""
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def execute_shell_command(command: str) -> str:
-    """
-    Executes a shell command in the active workspace directory (e.g. compiling or linting).
-
-    Args:
-        command: The command line string to run.
-    """
-    return ""
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def slugify_role_name(raw_name: str) -> str:
-    """Normalizes a prompt stem or role label into a canonical lowercase slug."""
-    cleaned = reSub(r"^prompt[-_]+", "", str(raw_name).strip(), flags=0)
-    if cleaned.lower().startswith("prompt"):
-        cleaned = reSub(r"^prompt[-_]*", "", cleaned, flags=0)
-    lowered = cleaned.lower()
-    if lowered.startswith("prompt"):
-        lowered = lowered[6:]
-    return reSub(r"[^a-z0-9]", "", lowered)
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def _infer_domain_vault_path(*, workspace_path: pathPath, brain_id: str) -> pathPath:
-    """Infers the Obsidian vault root inside a registered domain workspace."""
-    if (workspace_path / "00-AI-Orchestration").is_dir() or (workspace_path / "07-Core-KMS" / "Role-Prompts").is_dir():
-        return workspace_path
-    named_child = (workspace_path / brain_id).resolve()
-    if (named_child / "00-AI-Orchestration").is_dir() or (named_child / "07-Core-KMS" / "Role-Prompts").is_dir():
-        return named_child
-    try:
-        for child in sorted(workspace_path.iterdir(), key=lambda p: p.name):
-            if child.is_dir() and not child.name.startswith("."):
-                if (child / "00-AI-Orchestration").is_dir() or (child / "07-Core-KMS" / "Role-Prompts").is_dir():
-                    return child.resolve()
-    except OSError:
-        return workspace_path
-    if named_child.is_dir():
-        return named_child
-    return workspace_path
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def _parse_extra_workspaces_env(raw_extra: str) -> typeList[str]:
-    """Splits EXTRA_WORKSPACES supporting both comma and colon entry delimiters."""
-    entries: typeList[str] = []
-    for comma_part in raw_extra.split(","):
-        chunk = comma_part.strip()
-        if not chunk:
-            continue
-        for colon_part in reSplit(r":(?![\\/])", chunk):
-            cleaned = colon_part.strip()
-            if cleaned:
-                entries.append(cleaned)
-    return entries
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def discover_registered_domain_workspaces(
-    *,
-    central_vault_root: pathPath,
-    central_workspace_root: typeOptional[pathPath] = None,
-    logger: typeOptional[typeAny] = None,
-) -> typeList[typeDict[str, typeAny]]:
-    """
-    Discovers external registered domain vaults/workspaces from:
-    1. EXTRA_WORKSPACES_DIR (e.g. /workspaces in Docker)
-    2. EXTRA_WORKSPACES (supporting both ',' and ':' delimiters)
-    3. <central_vault_root>/09-RAG-Engine/workspaces.yaml (or EXTRA_WORKSPACES_CONFIG)
-    """
-    central_vault_resolved = pathPath(central_vault_root).resolve()
-    discovered: typeDict[str, typeDict[str, typeAny]] = {}
-
-    def _register(*, bid: str, ws_path: pathPath, v_path: pathPath) -> None:
-        clean_bid = bid.strip()
-        if not clean_bid or clean_bid in _RESERVED_PRIMARY_BRAINS:
-            return
-        ws_resolved = ws_path.resolve()
-        v_resolved = v_path.resolve()
-        if v_resolved == central_vault_resolved:
-            return
-        if not ws_resolved.is_dir() or not v_resolved.is_dir():
-            return
-        discovered[clean_bid] = {
-            "brain_id": clean_bid,
-            "workspace_path": ws_resolved,
-            "vault_path": v_resolved,
-        }
-
-    # 1. Scan EXTRA_WORKSPACES_DIR
-    raw_dir = osGetenv("EXTRA_WORKSPACES_DIR", "").strip()
-    if raw_dir:
-        base_dir = pathPath(raw_dir).resolve()
-        if base_dir.is_dir():
-            try:
-                for domain in sorted(base_dir.iterdir(), key=lambda p: p.name):
-                    if not domain.is_dir() or domain.name.startswith("."):
-                        continue
-                    domain_resolved = domain.resolve()
-                    if (domain_resolved / "00-AI-Orchestration").is_dir() or (domain_resolved / "07-Core-KMS" / "Role-Prompts").is_dir():
-                        _register(bid=domain_resolved.name, ws_path=domain_resolved, v_path=domain_resolved)
-                        continue
-                    for child in sorted(domain_resolved.iterdir(), key=lambda p: p.name):
-                        if child.is_dir() and not child.name.startswith("."):
-                            if (child / "00-AI-Orchestration").is_dir() or (child / "07-Core-KMS" / "Role-Prompts").is_dir():
-                                _register(bid=child.name, ws_path=domain_resolved, v_path=child.resolve())
-            except OSError as exc:
-                if logger is not None:
-                    logger.warning(f"DomainWorkspaceDiscovery : Failed scanning EXTRA_WORKSPACES_DIR '{raw_dir}': {exc}")
-
-    # 2. Parse EXTRA_WORKSPACES (',' and ':' separated)
-    raw_extra = osGetenv("EXTRA_WORKSPACES", "").strip()
-    if raw_extra:
-        for entry in _parse_extra_workspaces_env(raw_extra):
-            if "=" in entry:
-                bid_raw, path_raw = entry.split("=", 1)
-                bid = bid_raw.strip()
-                target = pathPath(path_raw.strip()).resolve()
-            else:
-                target = pathPath(entry).resolve()
-                bid = target.name
-            if bid and target.is_dir():
-                v_path = _infer_domain_vault_path(workspace_path=target, brain_id=bid)
-                _register(bid=bid, ws_path=target, v_path=v_path)
-
-    # 3. Load <central_vault_root>/09-RAG-Engine/workspaces.yaml (and optional EXTRA_WORKSPACES_CONFIG)
-    cfg_candidates: typeList[pathPath] = [
-        (central_vault_resolved / "09-RAG-Engine" / "workspaces.yaml").resolve()
-    ]
-    cfg_env = osGetenv("EXTRA_WORKSPACES_CONFIG", "").strip()
-    if cfg_env:
-        env_cfg_path = pathPath(cfg_env).resolve()
-        if env_cfg_path not in cfg_candidates:
-            cfg_candidates.append(env_cfg_path)
-
-    for cfg_path in cfg_candidates:
-        try:
-            raw_text = cfg_path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            if logger is not None:
-                logger.warning(f"DomainWorkspaceDiscovery : Failed reading '{cfg_path}': {exc}")
-            continue
-
-        try:
-            data = yamlSafeLoad(raw_text) or {}
-        except Exception as exc:
-            if logger is not None:
-                logger.warning(f"DomainWorkspaceDiscovery : Invalid YAML in '{cfg_path}': {exc}")
-            continue
-
-        entries = data.get("workspaces", []) if type(data) is dict else []
-        if type(entries) is dict:
-            entries = [{"brain_id": bid, **info} for bid, info in entries.items() if type(info) is dict]
-        if type(entries) is not list:
-            continue
-
-        for item in entries:
-            if type(item) is not dict:
-                continue
-            bid = str(item.get("brain_id", "")).strip()
-            ws_str = str(item.get("workspace_path", "")).strip()
-            v_str = str(item.get("vault_path", "")).strip() if item.get("vault_path") else ""
-            if not bid or not ws_str:
-                continue
-            ws_path = pathPath(ws_str).resolve()
-            if not ws_path.is_dir():
-                continue
-            v_path = pathPath(v_str).resolve() if v_str else _infer_domain_vault_path(workspace_path=ws_path, brain_id=bid)
-            _register(bid=bid, ws_path=ws_path, v_path=v_path)
-
-    return list(discovered.values())
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def _fold_python_code(content: str) -> str:
-    """Folds python function/class bodies to show only signatures and docstrings."""
-    try:
-        tree = astParse(content)
-        lines = content.splitlines()
-        folded_intervals = []
-
-        for node in astWalk(tree):
-            if isinstance(node, (astFunctionDef, astAsyncFunctionDef)):
-                start = node.lineno
-                end = node.end_lineno
-                if end and end - start > 5:
-                    sig_line = lines[start - 1]
-                    indent = len(sig_line) - len(sig_line.lstrip())
-                    folded_intervals.append((start + 1, end, indent + 4))
-
-        folded_intervals.sort(key=lambda x: x[0], reverse=True)
-        for f_start, f_end, f_indent in folded_intervals:
-            indent_str = " " * f_indent
-            lines[f_start - 1 : f_end] = [f"{indent_str}# ... folded ..."]
-
-        return "\n".join(lines)
-    except Exception:
-        return content
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def _fold_generic_code(content: str) -> str:
-    """Folds braced language function bodies (JS/TS/Go/Rust/C++)."""
-    lines = content.splitlines()
-    folded_lines = []
-    brace_count = 0
-    in_fold = False
-    fold_start_indent = 0
-
-    for line in lines:
-        stripped = line.strip()
-        if in_fold:
-            brace_count += stripped.count("{")
-            brace_count -= stripped.count("}")
-            if brace_count <= 0:
-                in_fold = False
-                indent = " " * fold_start_indent
-                folded_lines.append(f"{indent}}} // ... folded ...")
-            continue
-
-        if "{" in line and any(keyword in line for keyword in ("function", "class", "impl", "fn", "struct", "interface", "public", "private")):
-            brace_count = line.count("{") - line.count("}")
-            if brace_count > 0:
-                in_fold = True
-                fold_start_indent = len(line) - len(line.lstrip())
-                folded_lines.append(line.split("{")[0] + "{")
-                folded_lines.append(" " * (fold_start_indent + 4) + "// ... folded ...")
-                continue
-
-        folded_lines.append(line)
-
-    return "\n".join(folded_lines)
-
 
 # -----------------------------------------------------------------------------------------------
 
@@ -1182,48 +852,13 @@ class BaseAgent:
         central_workspace_root: pathPath,
     ) -> bool:
         """Validates that candidate is an existing non-root, non-system domain workspace directory."""
-        if candidate in _BLOCKED_WORKSPACE_ROOTS or candidate == candidate.parent:
-            return False
-        for blocked in (
-            pathPath("/etc"),
-            pathPath("/private/etc"),
-            pathPath("/System"),
-            pathPath("/usr"),
-            pathPath("/bin"),
-            pathPath("/sbin"),
-        ):
-            if candidate == blocked or blocked in candidate.parents:
-                return False
-        if not candidate.is_dir():
-            return False
-        if candidate == central_workspace_root:
-            return True
-        if self.domain_workspace_root is not None and candidate == self.domain_workspace_root.resolve():
-            return True
-
-        registered = discover_registered_domain_workspaces(
+        return is_valid_domain_workspace(
+            candidate=candidate,
             central_vault_root=central_vault_root,
             central_workspace_root=central_workspace_root,
+            domain_workspace_root=self.domain_workspace_root,
             logger=self.logger,
         )
-        if registered:
-            for entry in registered:
-                ws_p = entry["workspace_path"].resolve()
-                v_p = entry["vault_path"].resolve()
-                if candidate == ws_p or candidate == v_p:
-                    return True
-            extra_dir_raw = osGetenv("EXTRA_WORKSPACES_DIR", "").strip()
-            if extra_dir_raw:
-                extra_dir = pathPath(extra_dir_raw).resolve()
-                if extra_dir in candidate.parents and candidate != extra_dir:
-                    return True
-            if (candidate / "standalone.yaml").is_file() and (candidate / "AGENTS.md").is_file():
-                return True
-            return False
-
-        if candidate == pathPath.home().resolve():
-            return False
-        return True
 
     # -----------------------------------------------------------------------------------------------
 
@@ -1285,76 +920,23 @@ class BaseAgent:
         active_workspace_root: pathPath,
     ) -> typeTuple[typeOptional[pathPath], str]:
         """Validates path containment, symlink safety, protected filenames, and Complexity Gate bounds."""
-        cleaned_rel = (path_arg or "").strip()
-        if not cleaned_rel:
-            return None, "Error: Non-empty relative file 'path' is required."
-
-        ctx = self.current_task_context or {}
-        raw_target_ws = ctx.get("target_workspace_path")
-        if isinstance(raw_target_ws, str) and raw_target_ws.strip():
-            central_vault_root, central_workspace_root = resolve_vault_and_workspace(__file__)
-            candidate_ws = pathPath(raw_target_ws.strip()).resolve()
-            if not self._is_valid_domain_workspace(
-                candidate=candidate_ws,
-                central_vault_root=central_vault_root.resolve(),
-                central_workspace_root=central_workspace_root.resolve(),
-            ):
-                return (
-                    None,
-                    f"Error: Fail-Fast Workspace Guard — target_workspace_path '{raw_target_ws}' is invalid or unregistered; refusing to mutate central workspace.",
-                )
-
-        lexical_target = active_workspace_root / cleaned_rel
-        if self.worktree_sandbox_mode and lexical_target.is_symlink():
-            return None, f"Error: Refusing to modify symlink '{cleaned_rel}' in worktree sandbox mode."
-
-        file_path = lexical_target.resolve()
-        try:
-            rel_norm = str(file_path.relative_to(active_workspace_root))
-        except ValueError:
-            return None, f"Error: Access denied. Path {cleaned_rel} is outside the workspace root."
-
-        if ".git" in file_path.parts:
-            return None, f"Error: Access denied. Modifying Git metadata ('{cleaned_rel}') is prohibited."
-
-        if self.worktree_sandbox_mode and file_path.name.lower() in _PROTECTED_SANDBOX_FILENAMES:
-            return (
-                None,
-                f"Error: File '{file_path.name}' is protected and cannot be modified in worktree sandbox mode.",
-            )
-
-        if (
-            self.max_mutated_files > 0
-            and rel_norm not in self.mutated_files
-            and len(self.mutated_files) >= self.max_mutated_files
-        ):
-            return (
-                None,
-                f"Error: Complexity Gate exceeded (max {self.max_mutated_files} mutated file(s) per run; "
-                f"already modified: {sorted(self.mutated_files)}).",
-            )
-
-        return file_path, rel_norm
+        return validate_mutation_target(
+            path_arg=path_arg,
+            active_workspace_root=active_workspace_root,
+            current_task_context=self.current_task_context,
+            domain_workspace_root=self.domain_workspace_root,
+            worktree_sandbox_mode=self.worktree_sandbox_mode,
+            max_mutated_files=self.max_mutated_files,
+            mutated_files=self.mutated_files,
+            logger=self.logger,
+            caller_file=__file__,
+        )
 
     # -----------------------------------------------------------------------------------------------
 
     def _write_atomic_synced(self, *, file_path: pathPath, content: str) -> None:
         """Atomically persists file contents via .tmp write + fsync + os.replace with guaranteed cleanup."""
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = file_path.parent / f".{file_path.name}.squad.tmp"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as handle:
-                handle.write(content)
-                handle.flush()
-                osFsync(handle.fileno())
-            tmp_path.replace(file_path)
-        except Exception:
-            try:
-                if tmp_path.exists():
-                    tmp_path.unlink()
-            except OSError:
-                pass
-            raise
+        write_atomic_synced(file_path=file_path, content=content, logger=self.logger)
 
     # -----------------------------------------------------------------------------------------------
 
@@ -1691,81 +1273,14 @@ class BaseAgent:
         fallback_message: typeOptional[str] = None,
     ) -> None:
         """Generates a simulated role-specific mock response for testing offline."""
-        self.current_source_brain = source_brain
-        if task_context is not None:
-            self.current_task_context = dict(task_context)
-
-        history = await self._fetch_history(session_id)
-        last_msg = history[-1]["content"] if history else (fallback_message or "")
-
-        answer_text = ""
-        tool_calls_data: typeList[typeDict[str, typeAny]] = []
-        ctx = self.current_task_context or {}
-
-        if self.role_name == "orchestrator":
-            if ctx:
-                target_brain = ctx.get("target_brain_id", "obsidian-brain")
-                target_ws = ctx.get("target_workspace_path", "")
-                bdd_spec = ctx.get("bdd_spec_path", "")
-                fleet_mode = ctx.get("fleet_mode", "local")
-                answer_text = (
-                    f"🤖 **[Orchestrator]** Coordinating cross-brain handoff for brain '{target_brain}' "
-                    f"(workspace: '{target_ws}', spec: '{bdd_spec}', fleet_mode: '{fleet_mode}'). "
-                    f"@developer Please implement/scaffold and audit compliance. @qa Please verify tests and health endpoints."
-                )
-            elif "status" in last_msg.lower() or "check" in last_msg.lower():
-                answer_text = (
-                    "🤖 **[Orchestrator]** Hello! I have initiated a status check across all squad agent services. "
-                    "The system is healthy and responsive. Let me loop in the developer and QA agents to verify details. @developer @qa"
-                )
-            else:
-                answer_text = (
-                    f"🤖 **[Orchestrator]** Understood. I am coordinating the squad to address your request: '{last_msg}'. "
-                    "@developer, please review the workspace files. @qa, prepare the verification tests."
-                )
-        elif self.role_name == "developer":
-            answer_text = (
-                "🛠️ **[Developer]** Developer here. I have scanned the repository workspace. "
-                "All python and Go codebase files conform to standard architecture layout guidelines. "
-                "I stand ready to apply edits as requested."
-            )
-            tool_calls_data.append({
-                "name": "read_workspace_file",
-                "args": {"path": "src/agents/developer.py"},
-                "result": "Success: Read 107 lines of code.",
-            })
-        elif self.role_name == "qa":
-            answer_text = (
-                "🧪 **[QA]** Greetings, this is QA. I have executed the syntax verification suite. "
-                "Codebase integrity is verified: all tests pass successfully, and no config drift was detected."
-            )
-        elif self.role_name == "architect":
-            answer_text = (
-                "📐 **[Architect]** Hello! Architect here. The current system architecture conforms to our standard "
-                "multi-agent decoupled layout. The dual-layer memory persistence and event routing schemes are fully aligned."
-            )
-        elif self.domain_vault_root is not None:
-            answer_text = (
-                f"🧠 **[{self.role_name}]** Domain specialist for '{self.target_brain_id}' ready. "
-                "Preparing BDD specification handoff for @obsidian-brain:orchestrator."
-            )
-        else:
-            answer_text = (
-                f"[SCAN] Role: {self.role_name} | Source: offline-mock | State: Ready\n"
-                f"🔍 **[{self.role_name}]** Offline read-only mock response (set GEMINI_API_KEY for live LLM evaluation)."
-            )
-
-        if answer_text:
-            await asyncioSleep(0.05)
-            await self._save_log(session_id, answer_text, tool_calls_data)
-            publish_topic = reply_topic or self.squad_chat_topic
-            await self._publish_agent_response(
-                session_id=session_id,
-                answer_text=answer_text,
-                tool_calls_data=tool_calls_data,
-                publish_topic=publish_topic,
-                source_brain=source_brain or self.target_brain_id,
-            )
+        await run_mock_think_and_respond(
+            agent=self,
+            session_id=session_id,
+            reply_topic=reply_topic,
+            source_brain=source_brain,
+            task_context=task_context,
+            fallback_message=fallback_message,
+        )
 
     # -----------------------------------------------------------------------------------------------
 

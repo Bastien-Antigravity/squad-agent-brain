@@ -376,7 +376,7 @@ def process_vault_tasks() -> None:
                 with open(task_file, "w", encoding="utf-8") as f:
                     f.write(new_content)
                 try:
-                    from src.interfaces import LocalEventBus
+                    from src.messaging import LocalEventBus
                     rel_task = pathPath(task_file).relative_to(OBSIDIAN_DIR)
                     dispatch_payload = {
                         "sender": "user",

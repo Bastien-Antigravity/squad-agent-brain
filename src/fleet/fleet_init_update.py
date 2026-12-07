@@ -16,24 +16,23 @@ KEY PARAMETERS:
 - TEMPLATE: The markdown content for the initialization prompt.
 """
 
-import os
-import sys
-from pathlib import Path
+from pathlib import Path as pathlibPath
+from sys import path as sysPath
 
 try:
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 except ImportError:
-    for parent in Path(__file__).resolve().parents:
+    for parent in pathlibPath(__file__).resolve().parents:
         toolbox_py = parent / "microservice-toolbox" / "python"
         if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
+            sysPath.insert(0, str(toolbox_py))
             break
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 
 bootstrap_microservice(__file__, app_name="fleet_init_update")
 
 from json import load as jsonLoad
-from lib.orchestration_lib import resolve_vault_and_workspace, get_logger
+from lib.orchestration_lib import get_logger, resolve_vault_and_workspace
 
 vault_root, workspace_root = resolve_vault_and_workspace(__file__)
 logger = get_logger("FleetInitUpdate")
@@ -47,6 +46,11 @@ TEMPLATE = """---
 microservice: {repo_name}
 type: governance
 status: active
+tags:
+- '#service/{repo_name}'
+- '#type/governance'
+- '#state/active'
+- '#zone/3-fleet'
 ---
 
 # ⚡ AI Initialization: {repo_name}
@@ -85,7 +89,7 @@ def update_fleet() -> None:
             continue
         
         # Resolve relative paths against workspace root
-        path = Path(path_str)
+        path = pathlibPath(path_str)
         if not path.is_absolute():
             path = (workspace_root / path_str).resolve()
         

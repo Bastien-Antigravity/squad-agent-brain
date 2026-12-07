@@ -8,4 +8,5 @@ from .auditor import Auditor
 from .extractor import Extractor
 from .sync import SyncService
 from .memory_store import MemoryStore
-from .interfaces import SquadEventBus, LocalEventBus, DualSquadEventBus, EventDeduplicator
+from .event_bus import SquadEventBus, normalize_topic
+from .interfaces import LocalEventBus, DualSquadEventBus, EventDeduplicator

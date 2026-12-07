@@ -25,14 +25,11 @@ KEY PARAMETERS:
 
 from asyncio import get_running_loop as asyncioGetRunningLoop, to_thread as asyncioToThread
 from collections import deque as collectionsDeque
-from dataclasses import dataclass as dataclassesDataclass
 from datetime import datetime as dtDateTime, timezone as dtTimezone
 from json import dumps as jsonDumps, loads as jsonLoads
 from logging import getLogger as loggingGetLogger
-from os import environ as osEnviron, getpid as osGetpid
+from os import environ as osEnviron
 from pathlib import Path as pathlibPath
-from shutil import rmtree as shutilRmtree, which as shutilWhich
-from socket import create_connection as socketCreateConnection
 from subprocess import (
     DEVNULL as subprocessDevnull,
     PIPE as subprocessPipe,
@@ -40,8 +37,6 @@ from subprocess import (
     CompletedProcess as subprocessCompletedProcess,
     run as subprocessRun,
 )
-from tempfile import gettempdir as tempfileGettempdir
-from time import monotonic as timeMonotonic
 from typing import (
     Any as typeAny,
     Callable as typeCallable,
@@ -50,8 +45,6 @@ from typing import (
     Optional as typeOptional,
     Tuple as typeTuple,
 )
-from urllib.error import URLError as urllibErrorUrlError
-from urllib.request import Request as urllibRequestRequest, urlopen as urllibRequestUrlopen
 
 from google import genai as googleGenai
 from google.genai import types as googleGenaiTypes
@@ -64,338 +57,31 @@ from src.lib.pg_pool import (
     query_recent_fleet_errors,
     upsert_fleet_incident,
 )
-
-# -----------------------------------------------------------------------------------------------
-
-_MAX_MEMORY_INCIDENTS = 200
-_MAX_PATCH_LINES = 250
-_OPEN_INCIDENT_STATUSES = frozenset({
-    "AWAITING_APPROVAL",
-    "PROPOSAL_ONLY",
-    "FROZEN",
-    "UPSTREAM_BLOCKED",
-    "VERIFICATION_FAILED",
-    "DIRTY_WORKTREE_BLOCKED",
-})
-_BLOCKED_PATCH_FILES = frozenset({
-    "version.txt",
-    ".env",
-    "docker-compose.yaml",
-    "docker-compose.yml",
-    "agents.md",
-    "ai-context.md",
-    "contributing.md",
-    "license",
-    "go.mod",
-    "go.sum",
-    "go.work",
-    "go.work.sum",
-    "cargo.toml",
-    "cargo.lock",
-    "pyproject.toml",
-    "poetry.lock",
-    "uv.lock",
-    "package.json",
-    "package-lock.json",
-    "pnpm-lock.yaml",
-    "yarn.lock",
-    "makefile",
-    "dockerfile",
-    ".dockerignore",
-    ".gitignore",
-    "standalone.yaml",
-    "native.yaml",
-    "workspaces.yaml",
-})
-_BLOCKED_PATCH_DIRS = frozenset({".git", ".github", ".cargo", ".agents"})
-_TIER_NAMES = {
-    1: "Tier 1: Port / Lock Contention",
-    2: "Tier 2: Configuration / Symlink Drift",
-    3: "Tier 3: Upstream Dependency Outage",
-    4: "Tier 4: Code Defect / Runtime Panic",
-}
-
-
-def _get_cap_section(config: typeAny, section: str) -> typeDict[str, typeAny]:
-    """Merges global config-server capabilities[section] with local service slice config.data[section]."""
-    if config is None:
-        return {}
-    data = getattr(config, "data", None) or {}
-    merged: typeDict[str, typeAny] = {}
-    global_cap = (data.get("capabilities") or {}).get(section)
-    if global_cap:
-        merged.update(global_cap)
-    local_cap = data.get(section)
-    if local_cap:
-        merged.update(local_cap)
-    return merged
-
-
-def _parse_bool_flag(raw: typeAny, *, field_name: str) -> bool:
-    """Parses YAML boolean or env-expanded string ('true'/'false'), failing fast if malformed."""
-    if isinstance(raw, bool):
-        return raw
-    if isinstance(raw, str):
-        norm = raw.strip().lower()
-        if norm in ("true", "1", "yes"):
-            return True
-        if norm in ("false", "0", "no"):
-            return False
-    raise ValueError(f"AutoRepair : Invalid boolean value for '{field_name}': {raw!r}")
-
-
-def _resolve_autorepair_enabled(squad_cap: typeDict[str, typeAny]) -> bool:
-    """Validates and extracts mandatory startup autorepair.enabled flag from AppConfig."""
-    autorepair_cap = squad_cap.get("autorepair")
-    if not isinstance(autorepair_cap, dict) or "enabled" not in autorepair_cap:
-        raise ValueError(
-            "AutoRepair : Missing required 'squad_agent.autorepair.enabled' in configuration file"
-        )
-    return _parse_bool_flag(autorepair_cap["enabled"], field_name="squad_agent.autorepair.enabled")
-
-
-def resolve_incident_subject(subject_prefix: str, brain_id: str) -> str:
-    """Matches watchdog-agent's ResolveIncidentSubject NATS partitioning convention."""
-    prefix = subject_prefix.strip() if subject_prefix and subject_prefix.strip() else "bastien-antigravity"
-    clean_brain = brain_id.strip() if brain_id else ""
-    if not clean_brain or clean_brain in ("obsidian-brain", "root", "main"):
-        return f"{prefix}.fleet.incident"
-    return f"{prefix}.{clean_brain}.fleet.incident"
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def classify_incident_tier(payload: typeDict[str, typeAny]) -> int:
-    """Classifies an incident payload into Operational Tiers 1-4."""
-    haystack = " ".join([
-        str(payload.get("message", "")),
-        str(payload.get("stack_trace", "")),
-    ]).lower()
-
-    if any(k in haystack for k in (
-        "address already in use",
-        "bind: address already in use",
-        "failed to acquire file lock",
-        "watchdog-agent.lock",
-    )):
-        return 1
-
-    if any(k in haystack for k in (
-        "standalone.yaml",
-        "missing config section",
-        "unexpanded env",
-        "config load error",
-        "symlink",
-    )):
-        return 2
-
-    if any(k in haystack for k in (
-        "connection refused",
-        "connection timed out",
-        "failed to connect to nats",
-        "failed to ping postgresql",
-        "failed to resolve",
-        "config_server",
-        "timescale_db",
-    )):
-        return 3
-
-    return 4
-
-
-def _incident_signature(brain_id: str, service_name: str, payload: typeDict[str, typeAny]) -> typeTuple[str, str, str, str, str]:
-    return (
-        brain_id,
-        service_name,
-        str(payload.get("filename", "")),
-        str(payload.get("line_number", "")),
-        str(payload.get("level_str", "ERROR")),
-    )
-
-
-def validate_proposed_diff(diff_text: str, git_root: pathlibPath, service_dir: pathlibPath) -> typeTuple[bool, str, typeList[str]]:
-    """Validates unified diff syntax, size limits, and target path containment inside service_dir."""
-    if not diff_text or not diff_text.strip():
-        return False, "Empty diff payload.", []
-    lines = diff_text.splitlines()
-    if len(lines) > _MAX_PATCH_LINES:
-        return False, f"Patch exceeds safety bound ({len(lines)} > {_MAX_PATCH_LINES} lines).", []
-    if not any(line.startswith("@@ ") for line in lines):
-        return False, "Patch lacks unified diff hunk header (@@).", []
-
-    raw_paths: typeList[str] = []
-    for line in lines:
-        if line.startswith("--- ") or line.startswith("+++ "):
-            token = line[4:].split("\t", 1)[0].strip()
-            if token == "/dev/null":
-                continue
-            if token.startswith("a/") or token.startswith("b/"):
-                token = token[2:]
-            nested_prefix = f"{git_root.parent.name}/{git_root.name}/"
-            if token.startswith(nested_prefix):
-                token = token[len(nested_prefix):]
-            elif token.startswith(f"{git_root.name}/"):
-                token = token[len(git_root.name) + 1:]
-            raw_paths.append(token)
-
-    if not raw_paths:
-        return False, "Patch contains no target file headers.", []
-
-    resolved_service = service_dir.resolve()
-    resolved_git = git_root.resolve()
-    clean_paths: typeList[str] = []
-    for rel_str in raw_paths:
-        rel_path = pathlibPath(rel_str)
-        if not rel_str or rel_path.is_absolute() or ".." in rel_path.parts:
-            return False, f"Unsafe patch path '{rel_str}'.", []
-        name_lower = rel_path.name.lower()
-        parts_lower = {part.lower() for part in rel_path.parts}
-        if (
-            (parts_lower & _BLOCKED_PATCH_DIRS)
-            or name_lower in _BLOCKED_PATCH_FILES
-            or name_lower.endswith((".pem", ".key", ".sql", ".crt"))
-            or name_lower.startswith(".env")
-            or name_lower.startswith("dockerfile")
-            or (name_lower.startswith("requirements") and name_lower.endswith(".txt"))
-        ):
-            return False, f"Protected file '{rel_str}' cannot be auto-patched.", []
-        cur_check = resolved_git
-        for part in rel_path.parts:
-            cur_check = cur_check / part
-            if cur_check.is_symlink():
-                return False, f"Protected symlink '{rel_str}' cannot be auto-patched.", []
-        try:
-            abs_target = (resolved_git / rel_path).resolve()
-            abs_target.relative_to(resolved_service)
-        except ValueError:
-            return False, f"Patch target '{rel_str}' escapes service directory '{resolved_service.name}'.", []
-        if rel_str not in clean_paths:
-            clean_paths.append(rel_str)
-
-    return True, "ok", clean_paths
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-@dataclassesDataclass
-class RuntimeCapabilities:
-    """Detects whether this Squad Agent instance can mutate files / run tests or must stay proposal-only."""
-
-    workspace_writable: bool
-    git_available: bool
-    toolchains: typeDict[str, str]
-    watchdog_rest_url: str
-    auto_apply: bool
-
-    @classmethod
-    def detect(cls, workspace_root: pathlibPath, config: typeAny, *, auto_apply: bool = False) -> "RuntimeCapabilities":
-        writable = False
-        probe_path = workspace_root / f".squad_write_probe_{osGetpid()}"
-        try:
-            probe_path.write_text("", encoding="utf-8")
-            probe_path.unlink()
-            writable = True
-        except OSError:
-            writable = False
-
-        toolchains = {}
-        for tool in ("go", "cargo", "pytest", "python3"):
-            resolved = shutilWhich(tool)
-            if resolved:
-                toolchains[tool] = resolved
-
-        watchdog_url = ""
-        wd_cap = _get_cap_section(config, "watchdog_agent")
-        if config is not None and wd_cap.get("rest_port"):
-            addr = config.get_rest_addr("watchdog_agent")
-            if addr and ":" in addr and not addr.startswith(":"):
-                watchdog_url = f"http://{addr}"
-
-        return cls(
-            workspace_writable=writable,
-            git_available=shutilWhich("git") is not None,
-            toolchains=toolchains,
-            watchdog_rest_url=watchdog_url,
-            auto_apply=auto_apply,
-        )
-
-    def to_dict(self) -> typeDict[str, typeAny]:
-        return {
-            "workspace_writable": self.workspace_writable,
-            "git_available": self.git_available,
-            "toolchains": sorted(self.toolchains.keys()),
-            "watchdog_rest_configured": bool(self.watchdog_rest_url),
-            "auto_apply": self.auto_apply,
-            "execution_mode": "verified_worktree" if (self.workspace_writable and self.git_available) else "proposal_only",
-        }
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-class RestartCircuitBreaker:
-    """Enforces the 3-strike sliding window circuit breaker per (brain_id, service_name)."""
-
-    def __init__(self, *, max_strikes: int = 3, window_sec: float = 120.0):
-        self.max_strikes = max_strikes
-        self.window_sec = window_sec
-        self._strikes: typeDict[typeTuple[str, str], typeList[float]] = {}
-        self._frozen: typeDict[typeTuple[str, str], float] = {}
-
-    def _prune(self, key: typeTuple[str, str], now: float) -> typeList[float]:
-        cutoff = now - self.window_sec
-        active = [ts for ts in self._strikes.get(key, []) if ts >= cutoff]
-        self._strikes[key] = active
-        return active
-
-    def is_frozen(self, brain_id: str, service_name: str, now: typeOptional[float] = None) -> bool:
-        t = now if now is not None else timeMonotonic()
-        key = (brain_id, service_name)
-        frozen_at = self._frozen.get(key)
-        if frozen_at is None:
-            return False
-        if t - frozen_at > self.window_sec:
-            del self._frozen[key]
-            self._strikes[key] = []
-            return False
-        return True
-
-    def record_strike(self, brain_id: str, service_name: str, now: typeOptional[float] = None) -> typeTuple[bool, int]:
-        """Records a repair/restart strike; returns (is_now_frozen, count_in_window)."""
-        t = now if now is not None else timeMonotonic()
-        key = (brain_id, service_name)
-        if self.is_frozen(brain_id, service_name, t):
-            return True, len(self._strikes.get(key, []))
-        active = self._prune(key, t)
-        active.append(t)
-        if len(active) > self.max_strikes:
-            self._frozen[key] = t
-            return True, len(active)
-        return False, len(active)
-
-    def status_snapshot(self) -> typeDict[str, typeAny]:
-        now = timeMonotonic()
-        frozen_services = [
-            f"{brain}:{svc}"
-            for (brain, svc) in list(self._frozen.keys())
-            if self.is_frozen(brain, svc, now)
-        ]
-        return {
-            "max_strikes": self.max_strikes,
-            "window_sec": self.window_sec,
-            "frozen_services": frozen_services,
-        }
-
-    def unfreeze(self, brain_id: str, service_name: str) -> bool:
-        """Clears frozen circuit breaker state and strike history for a service."""
-        key = (brain_id, service_name)
-        was_frozen = key in self._frozen
-        self._frozen.pop(key, None)
-        self._strikes.pop(key, None)
-        return was_frozen
-
+from .autorepair_breaker import RestartCircuitBreaker
+from .autorepair_models import (
+    _BLOCKED_PATCH_DIRS,
+    _BLOCKED_PATCH_FILES,
+    _MAX_MEMORY_INCIDENTS,
+    _MAX_PATCH_LINES,
+    _OPEN_INCIDENT_STATUSES,
+    _TIER_NAMES,
+    RuntimeCapabilities,
+    _get_cap_section,
+    _incident_signature,
+    _parse_bool_flag,
+    _resolve_autorepair_enabled,
+    classify_incident_tier,
+    resolve_incident_subject,
+    validate_proposed_diff,
+)
+from .autorepair_worktree import (
+    apply_patch_in_dir,
+    check_upstream_dependencies,
+    resolve_git_root,
+    select_verification_command,
+    trigger_watchdog_restart,
+    verify_patch_in_worktree,
+)
 
 # -----------------------------------------------------------------------------------------------
 
@@ -794,149 +480,40 @@ class AutoRepairCoordinator:
 
     def _resolve_git_root(self, repo_dir: pathlibPath) -> typeTuple[typeOptional[pathlibPath], pathlibPath]:
         """Resolves the enclosing git repository root inside workspace_root and its relative service subdir."""
-        res = subprocessRun(
-            ["git", "-C", str(repo_dir), "rev-parse", "--show-toplevel"],
-            stdout=subprocessPipe,
-            stderr=subprocessDevnull,
-            text=True,
-            timeout=10,
-        )
-        if res.returncode != 0 or not res.stdout.strip():
-            return None, pathlibPath(".")
-        git_root = pathlibPath(res.stdout.strip()).resolve()
-        try:
-            git_root.relative_to(self.workspace_root.resolve())
-            rel_subdir = repo_dir.resolve().relative_to(git_root)
-        except ValueError:
-            return None, pathlibPath(".")
-        return git_root, rel_subdir
+        return resolve_git_root(workspace_root=self.workspace_root, repo_dir=repo_dir)
 
     def _apply_patch_in_dir(self, git_root: pathlibPath, diff_text: str) -> subprocessCompletedProcess:
         """Applies a unified diff at git_root, handling workspace-prefixed paths (-p2 / -p3) cleanly."""
-        cmd = ["git", "apply", "--whitespace=nowarn", "-"]
-        nested_prefix = f"{git_root.parent.name}/{git_root.name}/"
-        if f"--- a/{nested_prefix}" in diff_text and f"+++ b/{nested_prefix}" in diff_text:
-            cmd = ["git", "apply", "-p3", "--whitespace=nowarn", "-"]
-        elif f"--- a/{git_root.name}/" in diff_text and f"+++ b/{git_root.name}/" in diff_text:
-            cmd = ["git", "apply", "-p2", "--whitespace=nowarn", "-"]
-        return subprocessRun(
-            cmd,
-            cwd=str(git_root),
-            input=diff_text,
-            stdout=subprocessPipe,
-            stderr=subprocessStdout,
-            text=True,
-            timeout=20,
-        )
+        return apply_patch_in_dir(git_root=git_root, diff_text=diff_text)
 
     def _verify_patch_in_worktree(self, service_name: str, target_relpath: str, diff_text: str, incident_id: str) -> typeTuple[bool, str]:
         """Verifies a candidate unified diff inside an isolated temporary git worktree without mutating HEAD."""
-        if not diff_text.strip() or not self.capabilities.workspace_writable or not self.capabilities.git_available:
-            return False, "Skipped isolated verification: writable workspace or git unavailable."
-
-        repo_dir = self._resolve_service_repo(service_name)
-        if repo_dir is None:
-            return False, f"No repository directory found for service '{service_name}'."
-        git_root, rel_subdir = self._resolve_git_root(repo_dir)
-        if git_root is None:
-            return False, f"No independent git repository found for service '{service_name}'."
-
-        diff_ok, diff_reason, _ = validate_proposed_diff(diff_text, git_root, repo_dir)
-        if not diff_ok:
-            return False, f"Patch safety gate rejected candidate diff: {diff_reason}"
-
         self._worktree_seq += 1
-        tmp_base = pathlibPath(tempfileGettempdir()) / f"squad-autorepair-{incident_id}-{osGetpid()}-{self._worktree_seq}"
-        worktree_added = False
-        try:
-            add_res = subprocessRun(
-                ["git", "worktree", "add", "--detach", str(tmp_base), "HEAD"],
-                cwd=str(git_root),
-                stdout=subprocessPipe,
-                stderr=subprocessStdout,
-                text=True,
-                timeout=30,
-            )
-            if add_res.returncode != 0:
-                return False, f"git worktree add failed: {add_res.stdout.strip()}"
-            worktree_added = True
-
-            apply_res = self._apply_patch_in_dir(tmp_base, diff_text)
-            if apply_res.returncode != 0:
-                return False, f"Candidate diff rejected by git apply: {apply_res.stdout.strip()}"
-
-            target_test_dir = tmp_base / rel_subdir if str(rel_subdir) != "." else tmp_base
-            test_cmd = self._select_verification_command(target_test_dir)
-            if not test_cmd:
-                return False, "No test toolchain available for isolated verification."
-
-            test_res = subprocessRun(
-                test_cmd,
-                cwd=str(target_test_dir),
-                stdout=subprocessPipe,
-                stderr=subprocessStdout,
-                text=True,
-                timeout=120,
-            )
-            output = test_res.stdout.strip()[-2000:]
-            return test_res.returncode == 0, output
-        except Exception as e:
-            return False, f"Isolated worktree verification error: {e}"
-        finally:
-            if worktree_added:
-                subprocessRun(
-                    ["git", "worktree", "remove", "--force", str(tmp_base)],
-                    cwd=str(git_root),
-                    stdout=subprocessDevnull,
-                    stderr=subprocessDevnull,
-                )
-            shutilRmtree(tmp_base, ignore_errors=True)
-            subprocessRun(
-                ["git", "worktree", "prune"],
-                cwd=str(git_root),
-                stdout=subprocessDevnull,
-                stderr=subprocessDevnull,
-            )
+        repo_dir = self._resolve_service_repo(service_name)
+        return verify_patch_in_worktree(
+            workspace_root=self.workspace_root,
+            capabilities=self.capabilities,
+            repo_dir=repo_dir,
+            service_name=service_name,
+            diff_text=diff_text,
+            incident_id=incident_id,
+            worktree_seq=self._worktree_seq,
+        )
 
     def _select_verification_command(self, repo_dir: pathlibPath) -> typeOptional[typeList[str]]:
-        if (repo_dir / "go.mod").is_file() and "go" in self.capabilities.toolchains:
-            return [self.capabilities.toolchains["go"], "test", "-count=1", "./..."]
-        if (repo_dir / "Cargo.toml").is_file() and "cargo" in self.capabilities.toolchains:
-            return [self.capabilities.toolchains["cargo"], "test"]
-        if "pytest" in self.capabilities.toolchains and (repo_dir / "tests").is_dir():
-            return [self.capabilities.toolchains["pytest"], "-q"]
-        if "python3" in self.capabilities.toolchains and (repo_dir / "tests").is_dir():
-            return [self.capabilities.toolchains["python3"], "-m", "unittest", "discover", "-s", "tests"]
-        return None
+        return select_verification_command(repo_dir=repo_dir, capabilities=self.capabilities)
 
     # -----------------------------------------------------------------------------------------------
 
     def _check_upstream_dependencies(self) -> typeTuple[bool, str]:
         """Checks configured upstream dependency listeners cleanly before restarting a Tier 3 service."""
-        if not self.config:
-            return True, "No AppConfig attached"
-        for dep in ("timescale_db", "nats", "config_server"):
-            try:
-                addr = self.config.get_listen_addr(dep)
-                host, port_str = addr.rsplit(":", 1)
-                with socketCreateConnection((host, int(port_str)), timeout=1.5):
-                    pass
-            except Exception as e:
-                return False, f"Upstream dependency '{dep}' unreachable ({e})"
-        return True, "All upstream dependencies reachable"
+        return check_upstream_dependencies(config=self.config)
 
     def _trigger_watchdog_restart(self, service_name: str) -> typeTuple[bool, str]:
-        if not self.capabilities.watchdog_rest_url:
-            return False, "Watchdog REST URL unavailable in current runtime configuration."
-        url = f"{self.capabilities.watchdog_rest_url}/api/v1/watchdog/restart"
-        body = jsonDumps({"name": service_name}).encode("utf-8")
-        req = urllibRequestRequest(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            with urllibRequestUrlopen(req, timeout=5) as resp:
-                resp_body = resp.read().decode("utf-8", errors="replace")
-                return resp.status < 300, resp_body
-        except (urllibErrorUrlError, TimeoutError, OSError) as e:
-            return False, f"Watchdog restart call failed: {e}"
+        return trigger_watchdog_restart(
+            watchdog_rest_url=self.capabilities.watchdog_rest_url,
+            service_name=service_name,
+        )
 
     def _append_audit_log(self, record: typeDict[str, typeAny]) -> None:
         if not self.capabilities.workspace_writable:

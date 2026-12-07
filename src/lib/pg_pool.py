@@ -4,38 +4,87 @@
 """
 ESSENTIAL PROCESS: pg_pool
   Shared PostgreSQL connection pool manager for 08-Squad-Agent.
-  Ensures dynamic creation of the obsidiandb database and manages thread-safe pool instances.
+  Resolves scoped SQL credentials and mTLS (sslmode=verify-full + Fleet CA/leaf certs),
+  manages thread-safe pool instances, and provides AutoRepair incident persistence.
 
 DATA FLOW:
-  1. Input:   Configuration settings and logging context.
-  2. Logic:   Establishes connection to 'postgres', checks/creates database,
-              initializes ThreadedConnectionPool.
-  3. Output:  Active connection pool singleton instance.
+  1. Input:   Validated AppConfig and UniLog logger.
+  2. Logic:   Resolves timescale_db endpoint, scoped squad_agent credentials, and mTLS paths;
+              initializes ThreadedConnectionPool and skips redundant DDL for least-privilege roles.
+  3. Output:  Active connection pool singleton instance and incident query/upsert helpers.
 
 KEY PARAMETERS:
-  - config:   Shared configuration singleton.
+  - config:   Shared AppConfig singleton.
   - logger:   UniLog logging engine singleton.
 """
 
-import atexit
-from contextlib import contextmanager, suppress
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from atexit import register as atexitRegister
+from contextlib import contextmanager as contextlibContextmanager, suppress as contextlibSuppress
+from pathlib import Path as pathlibPath
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
 
 try:
+    from psycopg2 import connect as pgConnect
     from psycopg2.pool import ThreadedConnectionPool as pgThreadedConnectionPool
-    import psycopg2 as pgConnection
     HAS_POSTGRES = True
 except ImportError:
     pgThreadedConnectionPool = None
-    pgConnection = None
+    pgConnect = None
     HAS_POSTGRES = False
 
-_pool_instance: Optional[Any] = None
+_pool_instance: typeOptional[typeAny] = None
 
 # -----------------------------------------------------------------------------------------------
 
-def get_pg_pool(*, config: Any, logger: Any) -> Optional[Any]:
+
+def _build_ssl_kwargs(config: typeAny, timescale_db: typeDict[str, typeAny]) -> typeDict[str, str]:
+    """Resolves PostgreSQL sslmode and mTLS certificate kwargs from AppConfig."""
+    local_cfg = config.data.get("local", {}) if isinstance(getattr(config, "data", None), dict) else {}
+    if not isinstance(local_cfg, dict):
+        local_cfg = {}
+    local_sa = local_cfg.get("squad_agent", {}) if isinstance(local_cfg.get("squad_agent"), dict) else {}
+    caps = config.data.get("capabilities", {}) if isinstance(getattr(config, "data", None), dict) else {}
+    sa_cap = caps.get("squad_agent", {}) if isinstance(caps.get("squad_agent"), dict) else {}
+
+    sslmode = (
+        local_sa.get("sslmode")
+        or local_sa.get("ssl_mode")
+        or sa_cap.get("sslmode")
+        or sa_cap.get("ssl_mode")
+        or timescale_db.get("sslmode")
+        or timescale_db.get("ssl_mode")
+    )
+    if not sslmode:
+        ssl_cert_raw = timescale_db.get("ssl_cert", "false")
+        sslmode = "require" if str(ssl_cert_raw).strip().lower() == "true" else "disable"
+    sslmode = str(sslmode).strip()
+
+    kwargs: typeDict[str, str] = {"sslmode": sslmode}
+    if sslmode == "disable":
+        return kwargs
+
+    local_tls = local_sa.get("tls") if isinstance(local_sa.get("tls"), dict) else None
+    if not local_tls and isinstance(local_cfg.get("tls"), dict):
+        local_tls = local_cfg.get("tls")
+    local_tls = local_tls if isinstance(local_tls, dict) else {}
+
+    root_cert = str(timescale_db.get("ssl_root_cert") or local_tls.get("ca_file") or "").strip()
+    client_cert = str(timescale_db.get("ssl_cert_file") or local_tls.get("cert_file") or "").strip()
+    client_key = str(timescale_db.get("ssl_key_file") or local_tls.get("key_file") or "").strip()
+
+    if root_cert:
+        kwargs["sslrootcert"] = root_cert
+    if client_cert:
+        kwargs["sslcert"] = client_cert
+    if client_key:
+        kwargs["sslkey"] = client_key
+    return kwargs
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def get_pg_pool(*, config: typeAny, logger: typeAny) -> typeOptional[typeAny]:
     """
     Retrieves the shared ThreadedConnectionPool instance, lazily initializing it.
     """
@@ -56,42 +105,51 @@ def get_pg_pool(*, config: Any, logger: Any) -> Optional[Any]:
         logger.warning(f"SharedPool : Failed to resolve capability 'timescale_db' listen address ({e}).")
         return None
 
-    timescale_db = config.data.get("capabilities", {}).get("timescale_db", {})
-    user = timescale_db.get("user")
-    password = timescale_db.get("password")
+    raw_data = config.data if isinstance(getattr(config, "data", None), dict) else {}
+    caps = raw_data.get("capabilities", {}) if isinstance(raw_data.get("capabilities"), dict) else {}
+    local_cfg = raw_data.get("local", {}) if isinstance(raw_data.get("local"), dict) else {}
+    local_sa = local_cfg.get("squad_agent", {}) if isinstance(local_cfg.get("squad_agent"), dict) else {}
+    sa_cap = caps.get("squad_agent", {}) if isinstance(caps.get("squad_agent"), dict) else {}
+    timescale_db = caps.get("timescale_db", {}) if isinstance(caps.get("timescale_db"), dict) else {}
+
+    user = local_sa.get("db_user") or local_sa.get("user") or sa_cap.get("db_user") or timescale_db.get("user")
+    password = local_sa.get("db_password") or local_sa.get("password") or sa_cap.get("db_password") or timescale_db.get("password")
     if not user or not password:
         logger.warning("SharedPool : Missing required database credentials in capability 'timescale_db'.")
         return None
     db_name = "obsidiandb"
 
-    # Decrypt password if supported
-    if hasattr(config, "decrypt_secret"):
-        try:
-            password = config.decrypt_secret(password)
-        except Exception as e:
-            logger.warning("SharedPool : Decrypting password failed: {0}".format(e))
-
-    logger.info("SharedPool : Connecting to {0}:{1} (database={2})".format(host, port, db_name))
-
-    # Ensure database exists dynamically
+    # Decrypt password via validated AppConfig decryptor
     try:
-        conn_postgres = pgConnection.connect(
+        password = config.decrypt_secret(password)
+    except Exception as e:
+        logger.warning(f"SharedPool : Decrypting password failed: {e}")
+
+    ssl_kwargs = _build_ssl_kwargs(config, timescale_db)
+    logger.info(
+        f"SharedPool : Connecting to {host}:{port} (database={db_name}, user={user}, sslmode={ssl_kwargs['sslmode']})"
+    )
+
+    # Ensure database exists dynamically (gracefully bypassed for least-privilege roles without postgres DB access)
+    try:
+        conn_postgres = pgConnect(
             host=host,
             port=port,
             dbname="postgres",
             user=user,
             password=password,
-            connect_timeout=3
+            connect_timeout=3,
+            **ssl_kwargs,
         )
         conn_postgres.autocommit = True
         with conn_postgres.cursor() as cursor:
             cursor.execute("SELECT 1 FROM pg_database WHERE datname = %s", (db_name,))
             if not cursor.fetchone():
-                logger.info("SharedPool : Database '{0}' not found. Creating dynamically...".format(db_name))
-                cursor.execute("CREATE DATABASE {0}".format(db_name))
+                logger.info(f"SharedPool : Database '{db_name}' not found. Creating dynamically...")
+                cursor.execute(f"CREATE DATABASE {db_name}")
         conn_postgres.close()
     except Exception as e:
-        logger.warning("SharedPool : Database check/creation check failed: {0}".format(e))
+        logger.warning(f"SharedPool : Database check/creation skipped: {e}")
 
     # Initialize connection pool
     try:
@@ -103,15 +161,18 @@ def get_pg_pool(*, config: Any, logger: Any) -> Optional[Any]:
             dbname=db_name,
             user=user,
             password=password,
-            connect_timeout=5
+            connect_timeout=5,
+            **ssl_kwargs,
         )
-        atexit.register(close_pg_pool)
+        atexitRegister(close_pg_pool)
         return _pool_instance
     except Exception as e:
-        logger.error("SharedPool : Failed to initialize ThreadedConnectionPool: {0}".format(e))
+        logger.error(f"SharedPool : Failed to initialize ThreadedConnectionPool: {e}")
         return None
 
+
 # -----------------------------------------------------------------------------------------------
+
 
 def close_pg_pool() -> None:
     """Closes all active connections in the pool on shutdown."""
@@ -120,18 +181,20 @@ def close_pg_pool() -> None:
         try:
             _pool_instance.closeall()
         except Exception:
-            pass
+            _pool_instance = None
+            return
         _pool_instance = None
 
 
 # -----------------------------------------------------------------------------------------------
+
 
 def resolve_schema_name(script_file: str) -> str:
     """
     Dynamically resolves the schema name by tracing the executing script file path.
     Walks up the path hierarchy to find the repository root directory name.
     """
-    path = Path(script_file).resolve()
+    path = pathlibPath(script_file).resolve()
     target_repos = ["08-Squad-Agent", "01-Strategic-Nexus", "09-RAG-Engine", "watchdog-agent"]
     for parent in [path] + list(path.parents):
         if parent.name in target_repos:
@@ -187,8 +250,8 @@ CREATE INDEX IF NOT EXISTS idx_fleet_incidents_brain_status
     ON watchdog_agent.fleet_incidents (brain_id, status, updated_at DESC);"""
 
 
-@contextmanager
-def _borrow_conn(pg_pool: Any, *, commit: bool = False):
+@contextlibContextmanager
+def _borrow_conn(pg_pool: typeAny, *, commit: bool = False):
     """Borrows a connection from pg_pool, rolling back cleanly on failure."""
     conn = pg_pool.getconn()
     try:
@@ -196,18 +259,27 @@ def _borrow_conn(pg_pool: Any, *, commit: bool = False):
         if commit:
             conn.commit()
     except Exception:
-        with suppress(Exception):
+        with contextlibSuppress(Exception):
             conn.rollback()
         raise
     finally:
         pg_pool.putconn(conn)
 
 
-def ensure_fleet_error_schema(pg_pool: Any, logger: Any) -> bool:
-    """Ensures Option B schema 'watchdog_agent' and triage tables exist in obsidiandb."""
+# -----------------------------------------------------------------------------------------------
+
+
+def ensure_fleet_error_schema(pg_pool: typeAny, logger: typeAny) -> bool:
+    """Ensures Option B schema 'watchdog_agent' and triage tables exist without requiring superuser DDL if pre-created."""
     if not pg_pool:
         return False
     try:
+        with _borrow_conn(pg_pool) as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT to_regclass('watchdog_agent.fleet_incidents')")
+                row = cursor.fetchone()
+                if row and row[0]:
+                    return True
         with _borrow_conn(pg_pool, commit=True) as conn:
             with conn.cursor() as cursor:
                 cursor.execute(FLEET_ERROR_DDL)
@@ -219,14 +291,15 @@ def ensure_fleet_error_schema(pg_pool: Any, logger: Any) -> bool:
 
 # -----------------------------------------------------------------------------------------------
 
+
 def query_recent_fleet_errors(
-    pg_pool: Any,
-    logger: Any,
+    pg_pool: typeAny,
+    logger: typeAny,
     *,
     brain_id: str,
     service_name: str,
     limit: int = 10,
-) -> List[Dict[str, Any]]:
+) -> typeList[typeDict[str, typeAny]]:
     """Fetches recent ERROR/CRITICAL entries for a service partitioned by brain_id."""
     if not pg_pool:
         return []
@@ -265,7 +338,8 @@ def query_recent_fleet_errors(
 
 # -----------------------------------------------------------------------------------------------
 
-def upsert_fleet_incident(pg_pool: Any, logger: Any, record: Dict[str, Any]) -> bool:
+
+def upsert_fleet_incident(pg_pool: typeAny, logger: typeAny, record: typeDict[str, typeAny]) -> bool:
     """Persists or updates an AutoRepair triage incident record in PostgreSQL."""
     if not pg_pool:
         return False
@@ -322,13 +396,14 @@ def upsert_fleet_incident(pg_pool: Any, logger: Any, record: Dict[str, Any]) -> 
 
 # -----------------------------------------------------------------------------------------------
 
+
 def list_fleet_incidents(
-    pg_pool: Any,
-    logger: Any,
+    pg_pool: typeAny,
+    logger: typeAny,
     *,
-    brain_id: Optional[str] = None,
+    brain_id: typeOptional[str] = None,
     limit: int = 50,
-) -> List[Dict[str, Any]]:
+) -> typeList[typeDict[str, typeAny]]:
     """Lists recent triaged fleet incidents ordered by latest update."""
     if not pg_pool:
         return []
@@ -377,4 +452,3 @@ def list_fleet_incidents(
     except Exception as e:
         logger.warning(f"SharedPool : Failed listing fleet_incidents ({e}).")
         return []
-

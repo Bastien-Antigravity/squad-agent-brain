@@ -220,7 +220,7 @@ class SquadRESTHandler:
                     else:
                         nats_subs = res
                 else:
-                    from src.interfaces import LocalEventBus
+                    from src.messaging import LocalEventBus
                     LocalEventBus.subscribe(target_topic, msg_cb)
                 
                 try:
@@ -248,7 +248,7 @@ class SquadRESTHandler:
                         if inspect.isawaitable(unsub_res):
                             await unsub_res
                     else:
-                        from src.interfaces import LocalEventBus
+                        from src.messaging import LocalEventBus
                         LocalEventBus.unsubscribe(target_topic, msg_cb)
                         
             return StreamingResponse(event_generator(), media_type="text/event-stream")
