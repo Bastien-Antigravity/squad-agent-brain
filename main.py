@@ -32,9 +32,13 @@ import src.bootstrap as bootstrap
 # Commands map (CLI alias -> themed python module namespace relative to src)
 COMMANDS_MAP = {
     "agent-dispatcher": "core.agent_dispatcher",
+    "audit-architecture": "auditing.audit_architecture",
+    "audit-dead-code": "auditing.audit_dead_code",
     "audit-ports": "auditing.audit_ports",
+    "audit-toolbox": "auditing.audit_toolbox",
     "brain-health-audit": "auditing.brain_health_audit",
     "validate-compliance": "auditing.validate_compliance",
+    "fleet-audit": "auditing.fleet_audit",
     "build-inventory": "fleet.build_inventory",
     "fleet-init-update": "fleet.fleet_init_update",
     "fleet-refresh": "fleet.fleet_refresh",

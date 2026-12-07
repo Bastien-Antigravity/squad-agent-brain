@@ -4,13 +4,15 @@
 """
 ESSENTIAL PROCESS:
 Infrastructure and test-isolation compliance rules auditing Dockerfiles, GitHub Actions
-workflows, Zone 1 unit test isolation, and prohibited literal /.dockerenv checks.
+workflows, Zone 1 unit test isolation, prohibited literal /.dockerenv checks, and
+microservice-toolbox bypass governance.
 
 DATA FLOW:
 1. Audits Dockerfiles for pinned runtimes, OCI labels, and go.work initialization.
 2. Audits .github/workflows/*.yml for [FLEET-ARCHITECT] / Sync-ID headers and master workflow delegation.
 3. Audits Zone 1 unit tests for sibling repo leaks and standalone.yaml symlink dependencies.
 4. Flags literal '/.dockerenv' references outside comments and docstrings.
+5. Flags Tier 3 microservice code bypassing microservice-toolbox messaging, spec/wiretap, or lifecycle.
 
 KEY PARAMETERS:
 - file_path: Path to the Dockerfile, workflow, or source/test file being audited.
@@ -31,10 +33,11 @@ from re import (
     IGNORECASE as reIgnoreCase,
     compile as reCompile,
     match as reMatch,
+    search as reSearch,
     split as reSplit,
     sub as reSub,
 )
-from typing import Any as typeAny, Dict as typeDict, List as typeList
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Set as typeSet
 
 # -----------------------------------------------------------------------------------------------
 
@@ -83,7 +86,7 @@ def audit_dockerenv_prohibited_impl(
                     })
             return violations
         except SyntaxError:
-            pass
+            return violations
 
     in_block_comment = False
     for idx, line in enumerate(lines, 1):
@@ -282,7 +285,7 @@ def audit_unit_test_isolation_impl(
 
     if ext == ".go" and 'LoadConfig("standalone"' in content:
         expects_disk_secrets_or_local = (
-            "DecryptSecret(" in content
+            ("DecryptSecret(" in content or "BuildSpecFromConfig(" in content or "PublishSync(" in content)
             and "CONFIG_PATH" not in content
             and "TempDir" not in content
         )
@@ -294,7 +297,7 @@ def audit_unit_test_isolation_impl(
                         "line": idx,
                         "rule": "UNIT_TEST_STANDALONE_SYMLINK_DEPENDENCY",
                         "message": (
-                            "Unit test calls LoadConfig(\"standalone\", ...) and DecryptSecret(...) without a self-contained CONFIG_PATH temp fixture. "
+                            "Unit test calls LoadConfig(\"standalone\", ...) without a self-contained CONFIG_PATH temp fixture. "
                             "In GitHub Actions single-repo checkouts, the standalone.yaml symlink to ../docker-deployment is broken "
                             "and ~/.bastien/keys/private.pem is absent. Create a temp YAML via t.TempDir() + t.Setenv(\"CONFIG_PATH\", ...) "
                             "or move multi-repo scenario tests to sandbox-testing."
@@ -318,5 +321,140 @@ def audit_unit_test_isolation_impl(
                         "Move cross-repository tests to sandbox-testing or guard with an existence check."
                     ),
                 })
+
+    return violations
+
+
+# -----------------------------------------------------------------------------------------------
+
+_TOOLBOX_BYPASS_EXEMPT_PARTS = frozenset({
+    "microservice-toolbox",
+    "safe-socket",
+    "distributed-config",
+    "flexible-logger",
+    "universal-logger",
+    "docker-deployment",
+    "sandbox-testing",
+    "05-Fleet-Operation",
+    "auditing",
+    "tests",
+    "test",
+    "examples",
+    "integration",
+    "archive",
+})
+
+_NATS_RAW_RE = reCompile(r"\b(?:nats\.Connect|nats\.connect|async_nats::connect)\s*\(")
+_SPEC_WIRE_RAW_RE = reCompile(r"""['"][^'"]*(?:/api/v1/register|/api/v1/telemetry/wiretap)[^'"]*['"]""")
+_SIGNAL_RAW_RE = reCompile(r"\b(?:signal\.Notify|signal\.signal)\s*\(")
+
+
+def _python_docstring_lines(content: str, file_path: pathPath) -> typeSet[int]:
+    """Returns 1-based line numbers belonging exclusively to Python docstrings."""
+    doc_lines: typeSet[int] = set()
+    try:
+        tree = astParse(content, filename=str(file_path))
+    except SyntaxError:
+        return doc_lines
+    for parent in astWalk(tree):
+        if isinstance(parent, (astModule, astClassDef, astFunctionDef, astAsyncFunctionDef)):
+            if parent.body and isinstance(parent.body[0], astExpr):
+                val = parent.body[0].value
+                if isinstance(val, astConstant) and isinstance(val.value, str):
+                    end_ln = getattr(val, "end_lineno", val.lineno) or val.lineno
+                    for ln in range(val.lineno, end_ln + 1):
+                        doc_lines.add(ln)
+    return doc_lines
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def audit_toolbox_bypass_impl(
+    *,
+    file_path: pathPath,
+    ext: str,
+    content: str,
+    lines: typeList[str],
+) -> typeList[typeDict[str, typeAny]]:
+    """Detects Tier 3 microservices bypassing microservice-toolbox messaging, spec/wiretap, or lifecycle."""
+    violations: typeList[typeDict[str, typeAny]] = []
+    if ext not in (".go", ".py", ".rs"):
+        return violations
+
+    fn = file_path.name
+    if fn.endswith(("_test.go", "_test.py")) or fn.startswith("test_"):
+        return violations
+
+    parts = set(file_path.parts)
+    if parts & _TOOLBOX_BYPASS_EXEMPT_PARTS:
+        return violations
+
+    is_web_interface = "web-interface" in parts
+    doc_lines = _python_docstring_lines(content, file_path) if ext == ".py" else set()
+    in_block_comment = False
+
+    for idx, line in enumerate(lines, 1):
+        prev_line = lines[idx - 2] if idx >= 2 else ""
+        if "safe:ignore" in line or "safe:ignore" in prev_line:
+            continue
+
+        if ext == ".py":
+            if idx in doc_lines:
+                continue
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            code_part = reSplit(r"(?:^|\s)#", line, maxsplit=1)[0]
+        else:
+            work = line
+            if in_block_comment:
+                if "*/" in work:
+                    work = work.split("*/", 1)[1]
+                    in_block_comment = False
+                else:
+                    continue
+            work = reSub(r"/\*.*?\*/", "", work)
+            if "/*" in work:
+                work = work.split("/*", 1)[0]
+                in_block_comment = True
+            code_part = reSub(r"(?<!:)//.*$", "", work)
+
+        if not code_part.strip():
+            continue
+
+        if reSearch(_NATS_RAW_RE, code_part):
+            violations.append({
+                "file": str(file_path),
+                "line": idx,
+                "rule": "TOOLBOX_BYPASS_NATS",
+                "message": (
+                    "Direct NATS client dialer bypasses microservice-toolbox messaging mTLS/ACL governance. "
+                    "Use microservice-toolbox messaging (ResolveNatsConfig / ConnectNats / NatsClient)."
+                ),
+            })
+
+        if not is_web_interface and reSearch(_SPEC_WIRE_RAW_RE, code_part):
+            violations.append({
+                "file": str(file_path),
+                "line": idx,
+                "rule": "TOOLBOX_BYPASS_SPEC_REGISTER",
+                "message": (
+                    "Hand-rolled HTTP call targeting /api/v1/register or /api/v1/telemetry/wiretap bypasses "
+                    "microservice-toolbox. Use toolbox spec (PublishWithLifecycle / publish_spec / spec::publish) "
+                    "or wiretap modules instead."
+                ),
+            })
+
+        if reSearch(_SIGNAL_RAW_RE, code_part):
+            violations.append({
+                "file": str(file_path),
+                "line": idx,
+                "rule": "TOOLBOX_BYPASS_SIGNAL",
+                "message": (
+                    "Raw OS signal handler bypasses microservice-toolbox deterministic LIFO shutdown. "
+                    "Register shutdown hooks via microservice-toolbox lifecycle.Manager."
+                ),
+            })
 
     return violations

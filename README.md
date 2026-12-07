@@ -34,7 +34,7 @@ python3 08-Squad-Agent/main.py squad-agent
 
 ---
 
-## 🛠️ Core Toolset (33 Commands)
+## 🛠️ Core Toolset (37 Commands)
 
 All tools are unified under the `main.py` router (`python3 08-Squad-Agent/main.py <command>`):
 
@@ -43,7 +43,11 @@ All tools are unified under the `main.py` router (`python3 08-Squad-Agent/main.p
 | `squad-agent` | **Main Orchestrator**. Handles pre-session audits, role sync, event bus, and launches daemons. |
 | `preflight-check` | **Preflight Gate**. Verifies essential files, submodules, inventory, modes, dynamic semver, and port drift. |
 | `audit-ports` | **Port Invariant Auditor**. Checks 4 architectural layers for zero port drift. |
-| `validate-compliance` | **Mechanical Code Compliance**. Verifies shebang/encoding, Triple-Block headers, dividers, ports, and mock pollution. |
+| `validate-compliance` | **Mechanical Code Compliance**. Verifies shebang/encoding, Triple-Block headers, dividers, ports, mock pollution, and `TOOLBOX_BYPASS_*`. |
+| `fleet-audit` | **Unified Compliance Gate**. Single-command orchestrator running `validate-compliance`, `audit-dead-code`, `debloat-audit`, `audit-architecture`, and `audit-toolbox` (wired to `./fleet.sh audit`). |
+| `audit-dead-code` | **Polyglot Dead-Code Auditor**. Combines Go `staticcheck U1000` (+ optional `--unreachable` RTA `deadcode`), Rust `cargo check --all-targets`, and Python `ruff F401/F811/F841` with facade re-export protection + AST reachability advisories. |
+| `audit-architecture` | **Big-Picture Architecture Auditor**. Enforces SoC Ring DAG, Tier 0–4 manifest DAG, Code <-> YAML capability & compose secret-mount parity, and AST 0-removed-tests non-regression (`TEST_REMOVAL_REGRESSION`). |
+| `audit-toolbox` | **Toolbox Enforcement & Promotion Radar**. Enforces `TOOLBOX_BYPASS_*`, verifies polyglot Go/Python/Rust/C++ SDK parity, and detects Rule-of-Three candidates to promote into `microservice-toolbox`. |
 | `format-compliance` | **Auto-Compliance Refactorer**. AST-based transformer repairing headers, dividers, and imports (`--fix`). |
 | `debloat-audit` | **Debloat & Lean Code Sentinel**. Performs mechanical AST inspections (useless mutexes, TOCTOU checks, single-impl interfaces) and flags non-mechanical over-engineering. |
 | `eval-agent` | **Single-Agent Evaluator**. Runs any squad or specialist persona independently in `readonly` mode or an isolated `/tmp` detached `worktree` sandbox with compliance, test, and host-fingerprint grading. |

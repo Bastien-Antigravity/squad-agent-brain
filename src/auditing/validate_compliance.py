@@ -42,6 +42,7 @@ from re import (
     split as reSplit,
     sub as reSub,
 )
+from shutil import which as shutilWhich
 from subprocess import run as subprocessRun
 from sys import exit as sysExit, path as sysPath
 from typing import (
@@ -71,6 +72,7 @@ try:
         audit_go_mod_impl,
         audit_python_imports_impl,
         audit_python_manifest_impl,
+        audit_toolbox_bypass_impl,
         audit_unit_test_isolation_impl,
         fix_go_mod_impl,
         is_external_local_path,
@@ -95,6 +97,7 @@ except ImportError:
         audit_go_mod_impl,
         audit_python_imports_impl,
         audit_python_manifest_impl,
+        audit_toolbox_bypass_impl,
         audit_unit_test_isolation_impl,
         fix_go_mod_impl,
         is_external_local_path,
@@ -290,6 +293,7 @@ class ComplianceAuditor:
             return violations
 
         is_library_repo = any(lib in file_path.parts for lib in ("microservice-toolbox", "distributed-config", "safe-socket", "universal-logger", "flexible-logger"))
+        is_host_orchestrator_repo = "docker-deployment" in file_path.parts
 
         try:
             content = file_path.read_text(encoding="utf-8", errors="ignore")
@@ -359,8 +363,8 @@ class ComplianceAuditor:
                 )
             )
 
-        # 0. Shebang and Encoding Check (Non-test Python files excluding __init__.py)
-        if ext == ".py" and not is_test_file and filename != "__init__.py":
+        # 0. Shebang and Encoding Check (Non-test Python files excluding __init__.py and stdlib host orchestrator)
+        if ext == ".py" and not is_test_file and not is_host_orchestrator_repo and filename != "__init__.py":
             has_shebang = len(lines) >= 1 and lines[0].strip().startswith("#!/usr/bin/env python")
             has_encoding = len(lines) >= 2 and "coding:" in lines[1].strip()
             if not (has_shebang and has_encoding):
@@ -377,7 +381,7 @@ class ComplianceAuditor:
             "04-Mock-Provider" in file_path.parts or
             'import "C"' in content
         )
-        if not is_test_file and not is_library_repo and not is_cgo_or_mock_entrypoint:
+        if not is_test_file and not is_library_repo and not is_host_orchestrator_repo and not is_cgo_or_mock_entrypoint:
             if filename == "main.go":
                 has_bootstrap = any("BootstrapService" in l and not l.strip().startswith("//") for l in lines)
                 if not has_bootstrap:
@@ -401,7 +405,7 @@ class ComplianceAuditor:
                     })
 
         # 1. Triple-Block Header Check (Non-test files with > 15 lines)
-        if not is_test_file and total_lines > 15 and filename not in ("__init__.py", "main.go"):
+        if not is_test_file and not is_host_orchestrator_repo and total_lines > 15 and filename not in ("__init__.py", "main.go"):
             header_sample = "\n".join(lines[:45])
             has_essential = "ESSENTIAL PROCESS" in header_sample
             has_data_flow = "DATA FLOW" in header_sample
@@ -424,7 +428,7 @@ class ComplianceAuditor:
                 })
 
         # 2. Section Divider Check (Non-test files with > 50 lines)
-        if not is_test_file and total_lines > 50 and filename != "__init__.py":
+        if not is_test_file and not is_host_orchestrator_repo and total_lines > 50 and filename != "__init__.py":
             divider_pattern = reCompile(r'(//|#)\s*[-=]{25,}')
             has_divider = any(divider_pattern.search(l) for l in lines)
             if not has_divider:
@@ -471,7 +475,7 @@ class ComplianceAuditor:
                     })
 
             # 3. Dynamic Port Invariant: Flag hardcoded canonical ports in production code
-            if not line_is_test:
+            if not line_is_test and not is_host_orchestrator_repo:
                 for port_num, port_desc in CANONICAL_PORTS.items():
                     # Look for :port", :port/, or "port" string literals in networking contexts
                     port_patterns = [
@@ -596,7 +600,7 @@ class ComplianceAuditor:
                         })
 
                 # 6. Legacy Path Climbing Invariant: No manual sys.path manipulation in service code
-                if not is_library_repo and ext == ".py" and filename not in ("bootstrap.py", "validate_compliance.py"):
+                if not is_library_repo and not is_host_orchestrator_repo and ext == ".py" and filename not in ("bootstrap.py", "validate_compliance.py"):
                     if any(p in line for p in ("sys.path.insert(0, str(_src_dir))", "sys.path.insert(0, str(_project_dir))", "_src_dir = _self_dir.parent", "_self_dir = Path(__file__).resolve().parent")):
                         violations.append({
                             "file": str(file_path),
@@ -606,7 +610,7 @@ class ComplianceAuditor:
                         })
 
                 # 7. SSoT Configuration Invariant: No direct YAML parsing of standalone.yaml
-                if not is_library_repo and ("standalone.yaml" in line or "native.yaml" in line):
+                if not is_library_repo and not is_host_orchestrator_repo and ("standalone.yaml" in line or "native.yaml" in line):
                     if any(p in line for p in ("yaml.safe_load", "yaml.load", "yamlSafeLoad", "yamlLoad", "yaml.Unmarshal")):
                         violations.append({
                             "file": str(file_path),
@@ -617,7 +621,7 @@ class ComplianceAuditor:
 
                 # 8. Dynamic Versioning Invariant: No ad-hoc directory crawling for VERSION.txt
                 is_toolbox_version_ssot = "microservice-toolbox" in file_path.parts and "version" in file_path.parts
-                if not is_toolbox_version_ssot and filename not in ("fleet_version.py", "preflight_check.py"):
+                if not is_toolbox_version_ssot and not is_host_orchestrator_repo and filename not in ("fleet_version.py", "preflight_check.py"):
                     if "VERSION.txt" in line and any(p in line for p in ("while ", "parents", "[]string", '.parent / "VERSION.txt"')):
                         violations.append({
                             "file": str(file_path),
@@ -699,6 +703,7 @@ class ComplianceAuditor:
                         "max_frame",
                         "maxSize",
                         "max_size",
+                        "BufferDataSize",
                         "10 * 1024 * 1024",
                         "1024 * 1024",
                     )
@@ -713,6 +718,17 @@ class ComplianceAuditor:
                             "Validate frame length against MaxPayloadSize before allocating memory."
                         ),
                     })
+
+        # 8g. Microservice-Toolbox Bypass Enforcement (messaging, spec/wiretap, lifecycle)
+        if ext in (".go", ".py", ".rs") and not is_test_file:
+            violations.extend(
+                audit_toolbox_bypass_impl(
+                    file_path=file_path,
+                    ext=ext,
+                    content=content,
+                    lines=lines,
+                )
+            )
 
         # 9. Python Granular Functional Import & camelCase Aliasing Check
         if ext == ".py" and not is_test_file and (strict_imports or "# strict:imports" in content[:500]):
@@ -734,6 +750,8 @@ class ComplianceAuditor:
                     "Fail-Fast Violation": "DEBLOAT_FAIL_FAST_VIOLATION",
                 }
                 for bf in bloat_findings:
+                    if bf.get("severity") == "Advisory":
+                        continue
                     rule_code = category_to_rule.get(bf.get("category", ""), "DEBLOAT_VIOLATION")
                     violations.append({
                         "file": str(file_path),
@@ -748,18 +766,63 @@ class ComplianceAuditor:
 
     # -----------------------------------------------------------------------------
 
+    def _audit_gofmt(self, *, go_files: typeList[Path]) -> typeList[typeDict[str, typeAny]]:
+        """Runs a single batched gofmt -l check matching master-ci.yml formatting enforcement."""
+        violations: typeList[typeDict[str, typeAny]] = []
+        if not go_files or not shutilWhich("gofmt"):
+            return violations
+
+        filtered = [
+            str(fp)
+            for fp in go_files
+            if "archive" not in fp.parts
+            and "integration" not in fp.parts
+            and not fp.name.endswith((".pb.go", ".capnp.go"))
+            and "_gen.go" not in fp.name
+        ]
+        if not filtered:
+            return violations
+
+        # Batch in chunks of 200 to stay safely below OS ARG_MAX limits
+        for idx in range(0, len(filtered), 200):
+            chunk = filtered[idx : idx + 200]
+            try:
+                res = subprocessRun(["gofmt", "-l", *chunk], capture_output=True, text=True, check=False)
+            except OSError:
+                return violations
+            if res.returncode == 0 and res.stdout.strip():
+                for raw in res.stdout.splitlines():
+                    unfmt_path = raw.strip()
+                    if unfmt_path:
+                        violations.append({
+                            "file": unfmt_path,
+                            "line": 1,
+                            "rule": "GOFMT_UNFORMATTED",
+                            "message": "Go file is not formatted according to gofmt (run 'gofmt -w <file>').",
+                        })
+        return violations
+
+    # -----------------------------------------------------------------------------
+
     def audit_path(self, target_path: Path, strict_imports: bool = False, strict_lean: bool = False) -> typeList[typeDict[str, typeAny]]:
         """Audits a path (file or recursive directory)."""
         all_violations = []
         if target_path.is_file():
-            return self.audit_file(target_path, strict_imports=strict_imports, strict_lean=strict_lean)
+            all_violations.extend(self.audit_file(target_path, strict_imports=strict_imports, strict_lean=strict_lean))
+            if target_path.suffix.lower() == ".go":
+                all_violations.extend(self._audit_gofmt(go_files=[target_path]))
+            return all_violations
 
+        go_files: typeList[Path] = []
         for root, dirs, files in osWalk(target_path):
             dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS and (not d.startswith(".") or d == ".github")]
             for f in sorted(files):
                 file_path = Path(root) / f
                 all_violations.extend(self.audit_file(file_path, strict_imports=strict_imports, strict_lean=strict_lean))
+                if file_path.suffix.lower() == ".go":
+                    go_files.append(file_path)
 
+        all_violations.extend(self._audit_gofmt(go_files=go_files))
         return all_violations
 
     # -----------------------------------------------------------------------------------------------

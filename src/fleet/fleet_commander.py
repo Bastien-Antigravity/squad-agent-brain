@@ -23,12 +23,12 @@ KEY PARAMETERS:
 
 from argparse import ArgumentParser as argparseArgumentParser
 from json import load as jsonLoad
-from os.path import join as osPathJoin
+from os.path import isdir as osPathIsdir, join as osPathJoin
 from pathlib import Path as pathlibPath
 from shlex import split as shlexSplit
 from subprocess import CalledProcessError as subprocessCalledProcessError, run as subprocessRun
 from sys import executable as sysExecutable, exit as sysExit
-from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Tuple as typeTuple, Union as typeUnion
+from typing import Dict as typeDict, List as typeList, Optional as typeOptional, Tuple as typeTuple, Union as typeUnion
 
 from lib.orchestration_lib import setup_terminal, get_logger, resolve_vault_and_workspace, resolve_active_workspaces
 from src.fleet.dependency_sync import (
@@ -44,6 +44,8 @@ from src.fleet.git_ops import (
     execute_vault_sync_impl,
     validate_tag_matches_version,
 )
+from src.fleet.github_sync import execute_github_sync_impl
+from src.fleet.topology import compute_dynamic_topological_tiers
 
 setup_terminal()
 
@@ -116,8 +118,17 @@ class FleetCommander:
 
         self.inventory_path = self.vault_root / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
         self.repo_name_to_path: typeDict[str, str] = {}
+        self.repo_remotes: typeDict[str, str] = {}
+        self.repo_types: typeDict[str, str] = {}
         all_repos = self._load_inventory()
         self.all_inventory_repos: typeList[str] = list(all_repos)
+        self.topological_tiers: typeDict[str, int] = compute_dynamic_topological_tiers(
+            base_path=pathlibPath(self.base_path),
+            repo_name_to_path=self.repo_name_to_path,
+            repo_remotes=self.repo_remotes,
+            repo_types=self.repo_types,
+            seed_tiers=TOPOLOGICAL_TIERS,
+        )
 
         if target_repo:
             if target_repo.lower() in ["active", "active-workspaces", "workspaces"]:
@@ -166,6 +177,12 @@ class FleetCommander:
                     repo_name = repo.get("name", "")
                     if repo_name:
                         self.repo_name_to_path[repo_name] = repo_path
+                        remote_url = repo.get("remote", "")
+                        if remote_url:
+                            self.repo_remotes[repo_name] = remote_url
+                        rtype = repo.get("repo_type", "")
+                        if rtype:
+                            self.repo_types[repo_name] = rtype
 
                     if repo.get("exclude_from_compliance", False):
                         self.excluded_repos.add(repo_path)
@@ -203,11 +220,12 @@ class FleetCommander:
         print(f"    {repo.ljust(35)} | {action}...")
 
     def _sort_repos_topologically(self, *, repos: typeList[str]) -> typeList[str]:
-        """Orders repositories by dependency tier (libraries -> microservices/submodules -> parent vault -> sandbox-testing)."""
+        """Orders repositories by dynamically computed dependency tier (libraries -> services -> vault -> sandbox)."""
+        tiers = getattr(self, "topological_tiers", TOPOLOGICAL_TIERS)
         return sorted(
             repos,
             key=lambda rel: (
-                TOPOLOGICAL_TIERS.get(pathlibPath(rel).name, 3),
+                tiers.get(pathlibPath(rel).name, 3),
                 1 if pathlibPath(rel).name == self.vault_root.name else 0,
                 pathlibPath(rel).name,
             ),
@@ -324,12 +342,85 @@ class FleetCommander:
         return True
 
     # -----------------------------------------------------------------------------------------------
+
+    def audit_code_and_tests(self, repo_path: pathlibPath, repo_name: str) -> bool:
+        """Runs fast mechanical compliance on modified files and enforces 0-removed-tests non-regression."""
+        if not osPathIsdir(str(repo_path)):
+            return True
+        self._step(repo_name, "Auditing modified code compliance & test non-regression")
+        from src.auditing.audit_architecture import audit_test_integrity
+        from src.auditing.validate_compliance import ComplianceAuditor
+
+        ok = True
+        status_out, _ = self._run_command(["git", "status", "--porcelain"], str(repo_path))
+        modified_paths: typeList[pathlibPath] = []
+        go_files: typeList[str] = []
+        for raw_line in status_out.splitlines():
+            if not raw_line.strip() or raw_line[:2].strip() == "D":
+                continue
+            rel = raw_line[3:].strip()
+            if " -> " in rel:
+                rel = rel.split(" -> ", 1)[1].strip()
+            rel = rel.strip('"')
+            fp = repo_path / rel
+            if not fp.is_file():
+                continue
+            modified_paths.append(fp)
+            if (
+                fp.suffix.lower() == ".go"
+                and "archive" not in fp.parts
+                and "integration" not in fp.parts
+            ):
+                go_files.append(str(fp))
+
+        if go_files:
+            if not self.dry_run:
+                self._step(repo_name, f"Auto-formatting {len(go_files)} modified Go file(s) (gofmt -w)")
+                _, fmt_err = self._run_command(["gofmt", "-w", *go_files], str(repo_path))
+                if fmt_err:
+                    self._log(f"[{repo_name}] gofmt -w warning: {fmt_err}", "warning")
+            else:
+                unfmt_out, _ = self._run_command(["gofmt", "-l", *go_files], str(repo_path))
+                unfmt = [u.strip() for u in unfmt_out.splitlines() if u.strip()]
+                if unfmt:
+                    self._step(
+                        repo_name,
+                        f"[DRY RUN] Would auto-format {len(unfmt)} Go file(s) with gofmt -w",
+                    )
+
+        auditor = ComplianceAuditor(workspace_root=pathlibPath(self.base_path))
+        for fp in modified_paths:
+            rel = str(fp.relative_to(repo_path))
+            violations = auditor.audit_file(fp)
+            if violations:
+                for v in violations:
+                    self._log(f"[{repo_name}] [{v['rule']}] {rel}:{v['line']} — {v['message']}", "error")
+                ok = False
+
+        test_report = audit_test_integrity(repo_path=repo_path)
+        for err in test_report.get("errors", []):
+            self._log(f"[{repo_name}] [{err['rule']}] {err['message']}", "error")
+            ok = False
+
+        return ok
+
+    # -----------------------------------------------------------------------------------------------
     # COMMAND 1: STATUS
     # -----------------------------------------------------------------------------------------------
 
     def execute_fleet_status(self) -> None:
         """Audits git status, active branch, and working tree purity across repos in topological order."""
-        execute_fleet_status_impl(commander=self, topological_tiers=TOPOLOGICAL_TIERS)
+        execute_fleet_status_impl(commander=self, topological_tiers=self.topological_tiers)
+
+    # -----------------------------------------------------------------------------------------------
+
+    def execute_github_sync(self) -> int:
+        """Idempotently syncs GitHub repository descriptions, topics, and optional FLEET_ACCESS_TOKEN."""
+        return execute_github_sync_impl(
+            commander=self,
+            repo_remotes=self.repo_remotes,
+            repo_types=self.repo_types,
+        )
 
     # -----------------------------------------------------------------------------------------------
     # COMMAND 2: SYNC
@@ -572,7 +663,7 @@ class FleetCommander:
             repo_path_str = osPathJoin(self.base_path, repo)
             repo_path = pathlibPath(repo_path_str)
             name = repo_path.name
-            tier = TOPOLOGICAL_TIERS.get(name, 3)
+            tier = self.topological_tiers.get(name, 3)
             self._log(f"Processing repository [Tier {tier}]: {repo}", "info")
 
             if not repo_path.exists():
@@ -607,8 +698,9 @@ class FleetCommander:
                 docs_ok = self.audit_docs(repo_path, name)
                 arch_ok = self.validate_architecture(repo_path, name)
                 iso_ok = self.audit_isolation_zone(repo_path, name)
+                code_ok = self.audit_code_and_tests(repo_path, name)
 
-                if not (docs_ok and arch_ok and iso_ok):
+                if not (docs_ok and arch_ok and iso_ok and code_ok):
                     self._log(f"[{name}] Failed compliance audits. Skipping push.", "error")
                     results.append(f"{name}: [ERROR] Compliance failed (QUARANTINED)")
                     continue
@@ -717,8 +809,8 @@ def main() -> None:
         "action",
         nargs="?",
         default="status",
-        choices=["status", "sync", "sync-deps", "vault-sync", "push"],
-        help="Action to perform: status, sync, sync-deps, vault-sync, push (default: status)",
+        choices=["status", "sync", "sync-deps", "vault-sync", "push", "github-sync"],
+        help="Action to perform: status, sync, sync-deps, vault-sync, push, github-sync (default: status)",
     )
     parser.add_argument("--dry-run", action="store_true", help="Simulate operations without making changes")
     parser.add_argument("--repo", "-r", type=str, help="Target a specific repository (or 'active' for workspace repos)")
@@ -754,6 +846,10 @@ def main() -> None:
             sysExit(1)
     elif args.action == "vault-sync":
         commander.execute_vault_sync(commit_msg=args.message)
+    elif args.action == "github-sync":
+        failures = commander.execute_github_sync()
+        if failures > 0:
+            sysExit(1)
     elif args.action == "push":
         try:
             failures = commander.execute_fleet_push()

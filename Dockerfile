@@ -6,6 +6,7 @@ WORKDIR /workspace
 RUN apt-get update && apt-get install -y --no-install-recommends git gcc libc6-dev && \
     rm -rf /var/lib/apt/lists/*
 
+ARG FLEET_SYNC_SHA=develop
 RUN git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/microservice-toolbox.git /workspace/microservice-toolbox
 RUN git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/distributed-config.git /workspace/distributed-config
 RUN git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/safe-socket.git /workspace/safe-socket

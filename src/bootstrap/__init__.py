@@ -70,6 +70,10 @@ for i in range(1, len(sys.argv) - 1):
 
 _OFFLINE_CLI_COMMANDS = frozenset({
     "audit_ports",
+    "audit_dead_code",
+    "audit_architecture",
+    "audit_toolbox",
+    "fleet_audit",
     "brain_health_audit",
     "validate_compliance",
     "build_inventory",
@@ -122,7 +126,13 @@ config = toolboxLoadConfig(_profile, input_args=[])
 config_data = config.data
 
 # Setup UniLog exactly once (offline CLI commands default to 'minimal' to avoid socket stalls)
-_lvl = "debug" if ("-v" in sys.argv or "--verbose" in sys.argv) else "info"
+_json_mode = "--json" in sys.argv or "-j" in sys.argv
+if _json_mode:
+    _lvl = "warning"
+elif "-v" in sys.argv or "--verbose" in sys.argv:
+    _lvl = "debug"
+else:
+    _lvl = "info"
 _config_handle = getattr(config, "_handle", 0) or 0
 _explicit_logger_profile = osEnviron.get("APP_LOGGER_PROFILE") or osEnviron.get("LOGGER_PROFILE")
 if _explicit_logger_profile:

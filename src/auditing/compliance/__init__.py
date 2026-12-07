@@ -17,6 +17,7 @@ from .infra_rules import (
     audit_dockerfile_impl,
     audit_dockerenv_prohibited_impl,
     audit_github_workflow_impl,
+    audit_toolbox_bypass_impl,
     audit_unit_test_isolation_impl,
 )
 from .manifest_rules import (

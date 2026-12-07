@@ -97,7 +97,7 @@ CANONICAL_PORTS: typeDict[str, str] = load_canonical_ports_from_ssot()
 
 EXCLUDED_DIRS = {
     ".git", ".venv", "venv", "node_modules", "target", "bin",
-    "obj", "dist", "build", "vendor", ".rag_cache", "__pycache__",
+    "obj", "dist", "build", "vendor", ".rag_cache", "__pycache__", "archive",
 }
 
 PLATFORM_EXCLUSIVE_MODULES = {

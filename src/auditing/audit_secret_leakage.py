@@ -32,7 +32,7 @@ from pathlib import Path
 from re import IGNORECASE as reIgnoreCase, compile as reCompile, match as reMatch, search as reSearch
 from subprocess import DEVNULL as subprocessDEVNULL, PIPE as subprocessPIPE, Popen as subprocessPopen
 from sys import exit as sysExit
-from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Set as typeSet
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
 
 # -----------------------------------------------------------------------------------------------
 
@@ -53,24 +53,37 @@ class SecretLeakAuditor:
 
     def __init__(self, *, workspace_root: Path, priv_key_path: typeOptional[Path] = None):
         self.workspace_root = workspace_root
-        self.priv_key_path = priv_key_path or self._resolve_private_key()
+        self.priv_key_paths: typeList[Path] = self._resolve_private_keys(explicit_key=priv_key_path)
+        self.priv_key_path: typeOptional[Path] = self.priv_key_paths[0] if self.priv_key_paths else None
 
-    def _resolve_private_key(self) -> typeOptional[Path]:
+    def _resolve_private_keys(self, *, explicit_key: typeOptional[Path] = None) -> typeList[Path]:
+        """Resolves sovereign and Phase 2 per-service scoped RSA private keys strictly outside Git."""
+        candidates: typeList[Path] = []
+        if explicit_key and explicit_key.exists():
+            candidates.append(explicit_key)
         env_key_path = osEnviron.get("BASTIEN_PRIVATE_KEY_PATH")
         if env_key_path:
             p = Path(env_key_path).expanduser().resolve()
-            if p.exists():
-                return p
-        default_p = Path("/etc/bastien/private.pem")
-        if default_p.exists():
-            return default_p
-        local_p = self.workspace_root / "private.pem"
-        if local_p.exists():
-            return local_p
-        return None
+            if p.exists() and p not in candidates:
+                candidates.append(p)
+        env_keys_dir = osEnviron.get("BASTIEN_KEYS_DIR")
+        key_dirs = [
+            Path(env_keys_dir).expanduser() if env_keys_dir else None,
+            Path("/etc/bastien/keys"),
+            Path.home() / ".bastien" / "keys",
+        ]
+        for kd in key_dirs:
+            if kd and kd.is_dir():
+                for pem in sorted(kd.glob("*.pem")):
+                    if pem.is_file() and pem not in candidates:
+                        candidates.append(pem)
+        for fallback in (Path("/etc/bastien/private.pem"), Path.home() / ".bastien" / "keys" / "private.pem"):
+            if fallback.exists() and fallback not in candidates:
+                candidates.append(fallback)
+        return candidates
 
     def decrypt_secret(self, *, cipher_str: str) -> typeOptional[str]:
-        if not self.priv_key_path or not self.priv_key_path.exists():
+        if not self.priv_key_paths:
             return None
         m = reSearch(r"ENC\(([^)]+)\)", cipher_str)
         if not m:
@@ -80,16 +93,19 @@ class SecretLeakAuditor:
             data = base64B64decode(raw_b64)
         except Exception:
             return None
-        try:
-            p = subprocessPopen(
-                ["openssl", "pkeyutl", "-decrypt", "-inkey", str(self.priv_key_path), "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256"],
-                stdin=subprocessPIPE, stdout=subprocessPIPE, stderr=subprocessDEVNULL
-            )
-            out, _ = p.communicate(input=data)
-            if p.returncode == 0:
-                return out.decode("utf-8", errors="replace")
-        except Exception:
-            pass
+        for key_path in self.priv_key_paths:
+            if not key_path.exists():
+                continue
+            try:
+                p = subprocessPopen(
+                    ["openssl", "pkeyutl", "-decrypt", "-inkey", str(key_path), "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256"],
+                    stdin=subprocessPIPE, stdout=subprocessPIPE, stderr=subprocessDEVNULL
+                )
+                out, _ = p.communicate(input=data)
+                if p.returncode == 0:
+                    return out.decode("utf-8", errors="replace")
+            except OSError:
+                continue
         return None
 
     def audit_config_files(self) -> typeList[typeDict[str, typeAny]]:

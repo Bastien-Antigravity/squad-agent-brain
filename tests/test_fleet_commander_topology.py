@@ -319,3 +319,26 @@ class TestFleetCommanderTopology(unittest.TestCase):
 
         self.assertFalse(ok)
         self.assertIn(["git", "rebase", "--abort"], abort_calls)
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_dynamic_workspace_manifest_scc_tiers(self) -> None:
+        """Tarjan SCC topology resolves Tier-2 Go library cycles deterministically across real workspace manifests."""
+        workspace_root = SQUAD_AGENT_DIR.parent.parent
+        if not (workspace_root / "go.work").is_file():
+            self.skipTest("Standalone single-repo CI checkout without sibling workspace")
+
+        live_cmd = FleetCommander(str(workspace_root), dry_run=True, is_fleet=True)
+        tiers = live_cmd.topological_tiers
+
+        self.assertEqual(tiers["05-Fleet-Operation"], 0)
+        self.assertEqual(tiers["safe-socket"], 0)
+        self.assertEqual(tiers["distributed-config"], 1)
+        self.assertEqual(tiers["flexible-logger"], 2)
+        self.assertEqual(tiers["universal-logger"], 2)
+        self.assertEqual(tiers["microservice-toolbox"], 2)
+        self.assertEqual(tiers["config-server"], 3)
+        self.assertEqual(tiers["log-server"], 3)
+        self.assertEqual(tiers["08-Squad-Agent"], 3)
+        self.assertEqual(tiers["obsidian-brain"], 3)
+        self.assertEqual(tiers["sandbox-testing"], 4)

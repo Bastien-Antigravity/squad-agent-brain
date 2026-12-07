@@ -57,8 +57,11 @@ def collect_reserved_ports(
         scan_files.append(ws_yaml)
 
     reg_yaml = workspace_root / "obsidian-brain" / "09-RAG-Engine" / "workspaces.yaml"
-    if reg_yaml.is_file():
+    try:
         reg_text = reg_yaml.read_text(encoding="utf-8")
+    except OSError:
+        reg_text = ""
+    if reg_text:
         for ws_match in reFindall(r"workspace_path\s*:\s*[\"']?([^\r\n\"'#]+)", reg_text):
             ws_cand = pathPath(ws_match.strip())
             try:
