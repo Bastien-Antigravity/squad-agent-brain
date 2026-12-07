@@ -6,28 +6,42 @@
 ESSENTIAL PROCESS:
 One-command idempotent GitHub repository metadata and Actions secret synchronization
 for FleetCommander (`github-sync`). Derives GitHub repository descriptions and topics
-directly from each repository's README.md frontmatter/summary and optionally syncs
-FLEET_ACCESS_TOKEN via the `gh` CLI so public portfolio metadata never drifts.
+directly from each repository's README.md frontmatter/summary and applies them via the
+native GitHub REST API using GITHUB_TOKEN/GH_TOKEN/GHCR_TOKEN (with optional `gh` CLI
+fallback). Enforces Fail-Fast + ERROR boundary handling with bounded 15s HTTP timeouts.
 
 DATA FLOW:
-1. Input: FleetCommander inventory repos, README.md/AI-Project-DNA.md metadata, optional FLEET_ACCESS_TOKEN.
-2. Logic: Extracts normalized description & kebab-case topics; previews (--dry-run) or applies via `gh`.
+1. Input: FleetCommander inventory repos, README.md metadata, GITHUB_TOKEN / optional FLEET_ACCESS_TOKEN.
+2. Logic: Extracts normalized single-line description & kebab-case topics; previews (--dry-run)
+   or syncs via GitHub REST API (`PATCH /repos/{owner}/{repo}` and `PUT .../topics`).
 3. Output: Per-repository sync summary and integer failure count (0 == success).
 
 KEY PARAMETERS:
 - commander: FleetCommander instance providing repos, base_path, dry_run, _run_command, _log, _step.
 """
 
+from json import dumps as jsonDumps
 from os import environ as osEnviron
 from os.path import join as osPathJoin
 from pathlib import Path as pathlibPath
 from re import match as reMatch, sub as reSub
 from shutil import which as shutilWhich
-from typing import Any as typeAny, Dict as typeDict, List as typeList, Tuple as typeTuple
+from ssl import create_default_context as sslCreateDefaultContext
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Tuple as typeTuple
+from urllib.error import HTTPError as urllibHTTPError, URLError as urllibURLError
+from urllib.request import Request as urllibRequest, urlopen as urllibUrlopen
+
+try:
+    from certifi import where as certifiWhere
+except ImportError:
+    certifiWhere = None
 
 # -----------------------------------------------------------------------------------------------
 
 _OWNER_REPO_RE = r"github\.com[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?$"
+_GITHUB_API_BASE = "https://api.github.com"
+_GITHUB_HTTP_TIMEOUT_SEC = 15
+_TLS_CONTEXT = sslCreateDefaultContext(cafile=certifiWhere()) if certifiWhere else sslCreateDefaultContext()
 
 
 def _normalize_topic(*, raw: str) -> str:
@@ -74,7 +88,7 @@ def extract_repo_github_metadata(
         in_tags = False
         body_start = 0
 
-        if lines and lines[0].strip() == "---":
+        if lines[0].strip() == "---":
             in_frontmatter = True
             for idx in range(1, len(lines)):
                 stripped = lines[idx].strip()
@@ -106,9 +120,8 @@ def extract_repo_github_metadata(
                     continue
                 if s.startswith(("#", ">", "-", "*", "|", "![", "[![", "---", "<!--", "<")):
                     continue
-                # Strip lightweight markdown emphasis/links for clean GitHub repo summary
                 clean = reSub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
-                clean = clean.replace("**", "").replace("`", "").strip()
+                clean = " ".join(clean.replace("**", "").replace("`", "").split())
                 if len(clean) >= 20:
                     description = clean[:300]
                     break
@@ -142,6 +155,57 @@ def _resolve_owner_repo(*, commander: typeAny, repo_path: pathlibPath, remote_hi
 # -----------------------------------------------------------------------------------------------
 
 
+def _resolve_github_api_token(*, commander: typeAny) -> str:
+    """Resolves a GitHub API bearer token from OS environment, transparently decrypting ENC(...) via AppConfig."""
+    raw = (
+        osEnviron.get("GITHUB_TOKEN")
+        or osEnviron.get("GH_TOKEN")
+        or osEnviron.get("GHCR_TOKEN")
+        or ""
+    ).strip()
+    if raw.startswith("ENC(") and commander.config is not None:
+        raw = commander.config.decrypt_secret(raw)
+    return raw
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def _github_api_request(
+    *,
+    method: str,
+    url: str,
+    token: str,
+    payload: typeDict[str, typeAny],
+) -> typeOptional[str]:
+    """Executes a bounded JSON request against the GitHub REST API. Returns None on 2xx or an error summary."""
+    req = urllibRequest(
+        url,
+        data=jsonDumps(payload).encode("utf-8"),
+        method=method,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+            "User-Agent": "Bastien-Antigravity-FleetCommander",
+        },
+    )
+    try:
+        with urllibUrlopen(req, timeout=_GITHUB_HTTP_TIMEOUT_SEC, context=_TLS_CONTEXT) as resp:
+            if 200 <= resp.status < 300:
+                return None
+            return f"HTTP {resp.status}"
+    except urllibHTTPError as err:
+        detail = err.read().decode("utf-8", errors="ignore")[:240].strip()
+        return f"HTTP {err.code}: {detail}" if detail else f"HTTP {err.code}"
+    except (urllibURLError, OSError) as err:
+        return str(err)
+
+
+# -----------------------------------------------------------------------------------------------
+
+
 def execute_github_sync_impl(
     *,
     commander: typeAny,
@@ -152,9 +216,13 @@ def execute_github_sync_impl(
     mode_tag = " (DRY RUN)" if commander.dry_run else ""
     commander._log(f"Starting GitHub Metadata & Secret Sync{mode_tag}...", "info")
 
+    api_token = _resolve_github_api_token(commander=commander)
     gh_bin = shutilWhich("gh")
-    if not commander.dry_run and not gh_bin:
-        commander._log("GitHub CLI ('gh') is not installed. Install gh and run 'gh auth login' first.", "error")
+    if not commander.dry_run and not api_token and not gh_bin:
+        commander._log(
+            "Neither GITHUB_TOKEN/GHCR_TOKEN nor 'gh' CLI is available. Run './fleet.sh local ghcr-login' or export GITHUB_TOKEN.",
+            "error",
+        )
         return 1
 
     fleet_token = osEnviron.get("FLEET_ACCESS_TOKEN", "").strip()
@@ -194,17 +262,47 @@ def execute_github_sync_impl(
             continue
 
         commander._step(name, f"Updating GitHub description & topics on {owner_repo}")
-        cmd = ["gh", "repo", "edit", owner_repo, "--description", desc]
-        for topic in topics:
-            cmd.extend(["--add-topic", topic])
-        _, edit_err = commander._run_command(cmd, str(repo_path))
-        if edit_err:
-            commander._log(f"[{name}] gh repo edit failed: {edit_err}", "error")
-            failures += 1
-            results.append(f"{name}: [ERROR] Metadata sync failed")
-            continue
+        if api_token:
+            desc_err = _github_api_request(
+                method="PATCH",
+                url=f"{_GITHUB_API_BASE}/repos/{owner_repo}",
+                token=api_token,
+                payload={"description": desc},
+            )
+            if desc_err:
+                commander._log(f"[{name}] GitHub description sync failed: {desc_err}", "error")
+                failures += 1
+                results.append(f"{name}: [ERROR] Metadata sync failed ({desc_err})")
+                continue
+
+            topic_err = _github_api_request(
+                method="PUT",
+                url=f"{_GITHUB_API_BASE}/repos/{owner_repo}/topics",
+                token=api_token,
+                payload={"names": topics},
+            )
+            if topic_err:
+                commander._log(f"[{name}] GitHub topics sync failed: {topic_err}", "error")
+                failures += 1
+                results.append(f"{name}: [ERROR] Topics sync failed ({topic_err})")
+                continue
+        else:
+            cmd = ["gh", "repo", "edit", owner_repo, "--description", desc]
+            for topic in topics:
+                cmd.extend(["--add-topic", topic])
+            _, edit_err = commander._run_command(cmd, str(repo_path))
+            if edit_err:
+                commander._log(f"[{name}] gh repo edit failed: {edit_err}", "error")
+                failures += 1
+                results.append(f"{name}: [ERROR] Metadata sync failed")
+                continue
 
         if fleet_token:
+            if not gh_bin:
+                commander._log(f"[{name}] FLEET_ACCESS_TOKEN sync requires 'gh' CLI installed.", "error")
+                failures += 1
+                results.append(f"{name}: [ERROR] Secret sync requires gh CLI")
+                continue
             commander._step(name, f"Syncing FLEET_ACCESS_TOKEN secret on {owner_repo}")
             _, sec_err = commander._run_command(
                 ["gh", "secret", "set", "FLEET_ACCESS_TOKEN", "--repo", owner_repo, "--body", fleet_token],

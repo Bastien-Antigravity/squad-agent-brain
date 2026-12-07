@@ -342,3 +342,63 @@ class TestFleetCommanderTopology(unittest.TestCase):
         self.assertEqual(tiers["08-Squad-Agent"], 3)
         self.assertEqual(tiers["obsidian-brain"], 3)
         self.assertEqual(tiers["sandbox-testing"], 4)
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_github_metadata_extraction_and_rest_api_sync(self) -> None:
+        """Native GitHub REST API metadata sync extracts README frontmatter/summary and updates description+topics without gh CLI."""
+        import os
+        from src.fleet.github_sync import execute_github_sync_impl, extract_repo_github_metadata
+
+        repo_dir = self.tmp_dir / "sample-lib"
+        repo_dir.mkdir(parents=True)
+        (repo_dir / "README.md").write_text(
+            "---\n"
+            "language: Go\n"
+            "type: Infrastructure Library\n"
+            "tags:\n"
+            "  - Core/Networking\n"
+            "  - mTLS\n"
+            "---\n"
+            "# Sample Lib\n\n"
+            "High-throughput **framed** transport for [Bastien](https://example.com) services.\n",
+            encoding="utf-8",
+        )
+
+        desc, topics = extract_repo_github_metadata(
+            repo_path=repo_dir,
+            repo_name="sample-lib",
+            repo_type="library",
+        )
+        self.assertEqual(desc, "High-throughput framed transport for Bastien services.")
+        self.assertIn("bastien-antigravity", topics)
+        self.assertIn("library", topics)
+        self.assertIn("go", topics)
+        self.assertIn("networking", topics)
+        self.assertIn("mtls", topics)
+
+        live_cmd = FleetCommander(str(self.tmp_dir), dry_run=False, target_repo="sample-lib")
+        live_cmd.repos = ["sample-lib"]
+        calls = []
+
+        def fake_api_req(*, method: str, url: str, token: str, payload: dict):
+            calls.append((method, url, token, payload))
+            return None
+
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "test-token", "FLEET_ACCESS_TOKEN": ""}, clear=False), \
+             patch("src.fleet.github_sync.shutilWhich", return_value=None), \
+             patch("src.fleet.github_sync._github_api_request", side_effect=fake_api_req):
+            failures = execute_github_sync_impl(
+                commander=live_cmd,
+                repo_remotes={"sample-lib": "https://github.com/Bastien-Antigravity/sample-lib.git"},
+                repo_types={"sample-lib": "library"},
+            )
+
+        self.assertEqual(failures, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0], "PATCH")
+        self.assertEqual(calls[0][1], "https://api.github.com/repos/Bastien-Antigravity/sample-lib")
+        self.assertEqual(calls[0][3], {"description": desc})
+        self.assertEqual(calls[1][0], "PUT")
+        self.assertEqual(calls[1][1], "https://api.github.com/repos/Bastien-Antigravity/sample-lib/topics")
+        self.assertEqual(calls[1][3], {"names": topics})
