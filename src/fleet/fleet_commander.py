@@ -35,6 +35,7 @@ from src.fleet.dependency_sync import (
     collect_upstream_develop_shas,
     find_repo_manifests,
     sync_repo_go_manifests,
+    sync_repo_python_and_ffi_locks,
     sync_repo_rust_lockfiles,
 )
 from src.fleet.git_ops import (
@@ -491,6 +492,23 @@ class FleetCommander:
 
     # -----------------------------------------------------------------------------------------------
 
+    def _sync_repo_python_and_ffi_locks(
+        self,
+        *,
+        repo_path: pathlibPath,
+        repo_name: str,
+        upstream_shas: typeDict[str, typeTuple[str, str, bool]],
+    ) -> bool:
+        """Synchronizes exact commit SHAs in fleet-ffi.lock, requirements*.txt, and pyproject.toml."""
+        return sync_repo_python_and_ffi_locks(
+            commander=self,
+            repo_path=repo_path,
+            repo_name=repo_name,
+            upstream_shas=upstream_shas,
+        )
+
+    # -----------------------------------------------------------------------------------------------
+
     def sync_repo_dependencies(
         self,
         *,
@@ -498,14 +516,20 @@ class FleetCommander:
         repo_name: str,
         upstream_shas: typeDict[str, typeTuple[str, str, bool]],
     ) -> bool:
-        """Runs Go and Rust cross-repo lockfile synchronization and standalone build verification."""
+        """Runs Go, Rust, Python, and FFI cross-repo lockfile synchronization and standalone build checks."""
         if self.skip_dep_sync:
             return True
         go_ok = self._sync_repo_go_manifests(repo_path=repo_path, repo_name=repo_name, upstream_shas=upstream_shas)
         if not go_ok:
             return False
         rust_ok = self._sync_repo_rust_lockfiles(repo_path=repo_path, repo_name=repo_name, upstream_shas=upstream_shas)
-        return rust_ok
+        if not rust_ok:
+            return False
+        return self._sync_repo_python_and_ffi_locks(
+            repo_path=repo_path,
+            repo_name=repo_name,
+            upstream_shas=upstream_shas,
+        )
 
     # -----------------------------------------------------------------------------------------------
 

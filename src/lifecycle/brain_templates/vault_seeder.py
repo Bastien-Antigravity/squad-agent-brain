@@ -821,6 +821,9 @@ Human-readable overview and quick-start reference for this domain vault.
 def bake_satellite_squad_skills(*, target_path: pathPath, vault_root: pathPath) -> None:
     """Runs convert-agents inside the newly scaffolded satellite brain to bake IDE skills."""
     env = osEnviron.copy()
+    env.pop("OBSIDIAN_VAULT_PATH", None)
+    env.pop("BRAIN_DIR", None)
+    env.pop("WORKSPACE_ROOT", None)
     toolbox_py = vault_root.parent / "microservice-toolbox" / "python"
     if not toolbox_py.exists():
         for p in [vault_root] + list(vault_root.parents):

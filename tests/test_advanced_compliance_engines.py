@@ -358,3 +358,165 @@ def test_scaffolded_future_go_and_python_microservices_pass_zero_errors(tmp_path
         assert soc_errs == [], f"Scaffolded {svc_dir.name} had SoC errors: {soc_errs}"
         dead_res = _audit_python_dead_code(repo_path=svc_dir, diff_only=False)
         assert dead_res["errors"] == [], f"Scaffolded {svc_dir.name} had dead-code errors: {dead_res['errors']}"
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_dockerfile_reproducibility_compliance_rules(tmp_path: Path) -> None:
+    """Verifies DOCKERFILE_UNPINNED_GIT_CLONE and DOCKERFILE_GOWORK_OVERRIDE reject floating builds."""
+    from src.auditing.compliance.infra_rules import audit_dockerfile_impl
+
+    bad_df = tmp_path / "Dockerfile"
+    bad_df.write_text(
+        "FROM golang:1.25-alpine AS builder\n"
+        'LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/demo"\n'
+        "RUN git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/microservice-toolbox.git /workspace/microservice-toolbox\n"
+        "RUN go work init ./demo ./microservice-toolbox\n"
+        "FROM alpine:3.20\n"
+        'LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/demo"\n',
+        encoding="utf-8",
+    )
+    bad_rules = {v["rule"] for v in audit_dockerfile_impl(bad_df)}
+    assert "DOCKERFILE_UNPINNED_GIT_CLONE" in bad_rules
+    assert "DOCKERFILE_GOWORK_OVERRIDE" in bad_rules
+
+    good_df = tmp_path / "good" / "Dockerfile"
+    good_df.parent.mkdir()
+    good_df.write_text(
+        "FROM golang:1.25-alpine AS builder\n"
+        'LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/demo"\n'
+        'ENV GOPRIVATE="github.com/Bastien-Antigravity/*" GOWORK=off\n'
+        "COPY go.mod go.sum ./\n"
+        "RUN go mod download && go mod verify\n"
+        "FROM alpine:3.20\n"
+        'LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/demo"\n',
+        encoding="utf-8",
+    )
+    assert audit_dockerfile_impl(good_df) == []
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_python_unpinned_git_ref_compliance_rule(tmp_path: Path) -> None:
+    """Verifies PYTHON_UNPINNED_GIT_REF catches floating @develop or missing @sha in requirements & pyproject."""
+    from src.auditing.compliance.manifest_rules import audit_python_manifest_impl
+
+    sha = "b272e2fb1211f93908d68a5f771755cdbcde17f5"
+    bad_req = tmp_path / "requirements.txt"
+    bad_req.write_text(
+        "microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git@develop#subdirectory=python\n"
+        "unilog @ git+https://github.com/Bastien-Antigravity/universal-logger.git#subdirectory=unilog/python\n",
+        encoding="utf-8",
+    )
+    bad_req_violations = audit_python_manifest_impl(bad_req)
+    assert len(bad_req_violations) == 2
+    assert all(v["rule"] == "PYTHON_UNPINNED_GIT_REF" for v in bad_req_violations)
+
+    bad_pyproj = tmp_path / "pyproject.toml"
+    bad_pyproj.write_text(
+        '[project.optional-dependencies]\n'
+        'ecosystem = [\n'
+        '    "unilog @ git+https://github.com/Bastien-Antigravity/universal-logger.git@main#subdirectory=unilog/python",\n'
+        ']\n',
+        encoding="utf-8",
+    )
+    bad_pyproj_violations = audit_python_manifest_impl(bad_pyproj)
+    assert [v["rule"] for v in bad_pyproj_violations] == ["PYTHON_UNPINNED_GIT_REF"]
+
+    good_req = tmp_path / "requirements-ci.txt"
+    good_req.write_text(
+        f"microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git@{sha}#subdirectory=python\n",
+        encoding="utf-8",
+    )
+    assert audit_python_manifest_impl(good_req) == []
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_sync_repo_python_and_ffi_locks(tmp_path: Path) -> None:
+    """Verifies FleetCommander sync_repo_python_and_ffi_locks updates fleet-ffi.lock, requirements*.txt, and pyproject.toml."""
+    from src.fleet.dependency_sync import sync_repo_python_and_ffi_locks
+
+    old_mt = "1111111111111111111111111111111111111111"
+    new_mt = "b272e2fb1211f93908d68a5f771755cdbcde17f5"
+    old_ul = "2222222222222222222222222222222222222222"
+    new_ul = "8659b458a0d764a51295cd3c2cdcff7bc1c88786"
+
+    repo_dir = tmp_path / "demo-py-svc"
+    repo_dir.mkdir()
+    ffi_lock = repo_dir / "fleet-ffi.lock"
+    ffi_lock.write_text(
+        f"UNIVERSAL_LOGGER_SHA={old_ul}\nMICROSERVICE_TOOLBOX_SHA={old_mt}\n",
+        encoding="utf-8",
+    )
+    req_txt = repo_dir / "requirements.txt"
+    req_txt.write_text(
+        f"microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git@{old_mt}#subdirectory=python\n"
+        "unilog @ git+https://github.com/Bastien-Antigravity/universal-logger.git@develop#subdirectory=unilog/python\n",
+        encoding="utf-8",
+    )
+    pyproj = repo_dir / "pyproject.toml"
+    pyproj.write_text(
+        f'ecosystem = ["unilog @ git+https://github.com/Bastien-Antigravity/universal-logger.git@{old_ul}#subdirectory=unilog/python"]\n',
+        encoding="utf-8",
+    )
+
+    class _StubCommander:
+        def __init__(self, *, dry_run: bool = False, single_mode: bool = False) -> None:
+            self.dry_run = dry_run
+            self.single_mode = single_mode
+            self.logs: list[tuple[str, str]] = []
+            self.steps: list[tuple[str, str]] = []
+
+        def _log(self, msg: str, level: str = "info") -> None:
+            self.logs.append((level, msg))
+
+        def _step(self, repo: str, msg: str) -> None:
+            self.steps.append((repo, msg))
+
+    upstream_clean = {
+        "microservice-toolbox": (new_mt, new_mt, False),
+        "universal-logger": (new_ul, new_ul, False),
+    }
+
+    # 1. dry_run previews without writing files
+    dry_cmd = _StubCommander(dry_run=True)
+    assert sync_repo_python_and_ffi_locks(
+        commander=dry_cmd,
+        repo_path=repo_dir,
+        repo_name="demo-py-svc",
+        upstream_shas=upstream_clean,
+    ) is True
+    assert old_mt in ffi_lock.read_text(encoding="utf-8")
+    assert any("DRY RUN" in step_msg for _, step_msg in dry_cmd.steps)
+
+    # 2. single_mode blocks when upstream library has unpushed local changes
+    blocked_cmd = _StubCommander(dry_run=False, single_mode=True)
+    upstream_dirty = {
+        "microservice-toolbox": (new_mt, new_mt, True),
+        "universal-logger": (new_ul, new_ul, False),
+    }
+    assert sync_repo_python_and_ffi_locks(
+        commander=blocked_cmd,
+        repo_path=repo_dir,
+        repo_name="demo-py-svc",
+        upstream_shas=upstream_dirty,
+    ) is False
+    assert any(lvl == "error" for lvl, _ in blocked_cmd.logs)
+
+    # 3. Live run updates all three lockfiles cleanly
+    live_cmd = _StubCommander(dry_run=False, single_mode=False)
+    assert sync_repo_python_and_ffi_locks(
+        commander=live_cmd,
+        repo_path=repo_dir,
+        repo_name="demo-py-svc",
+        upstream_shas=upstream_clean,
+    ) is True
+    assert f"UNIVERSAL_LOGGER_SHA={new_ul}" in ffi_lock.read_text(encoding="utf-8")
+    assert f"MICROSERVICE_TOOLBOX_SHA={new_mt}" in ffi_lock.read_text(encoding="utf-8")
+    assert f"@{new_mt}#subdirectory=python" in req_txt.read_text(encoding="utf-8")
+    assert f"@{new_ul}#subdirectory=unilog/python" in req_txt.read_text(encoding="utf-8")
+    assert f"@{new_ul}#subdirectory=unilog/python" in pyproj.read_text(encoding="utf-8")

@@ -139,7 +139,7 @@ class TestManifestWorkspaceCompliance(unittestTestCase):
         good_reqs = good_dir / "requirements-dev.txt"
         good_reqs.write_text(
             "# Canonical git URLs\n"
-            "microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git#subdirectory=python\n"
+            "microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git@b272e2fb1211f93908d68a5f771755cdbcde17f5#subdirectory=python\n"
             "-e .\n"
             "pytest==8.3.0\n",
             encoding="utf-8",
@@ -149,7 +149,7 @@ class TestManifestWorkspaceCompliance(unittestTestCase):
             '[project]\n'
             'name = "good-service"\n'
             'dependencies = [\n'
-            '    "microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git#subdirectory=python",\n'
+            '    "microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git@b272e2fb1211f93908d68a5f771755cdbcde17f5#subdirectory=python",\n'
             ']\n',
             encoding="utf-8",
         )

@@ -8,7 +8,7 @@ workflows, Zone 1 unit test isolation, prohibited literal /.dockerenv checks, an
 microservice-toolbox bypass governance.
 
 DATA FLOW:
-1. Audits Dockerfiles for pinned runtimes, OCI labels, and go.work initialization.
+1. Audits Dockerfiles for pinned runtimes, OCI labels, and lockfile-reproducible builds (no unpinned git clones or go work init).
 2. Audits .github/workflows/*.yml for [FLEET-ARCHITECT] / Sync-ID headers and master workflow delegation.
 3. Audits Zone 1 unit tests for sibling repo leaks and standalone.yaml symlink dependencies.
 4. Flags literal '/.dockerenv' references outside comments and docstrings.
@@ -131,7 +131,7 @@ def audit_dockerenv_prohibited_impl(
 
 
 def audit_dockerfile_impl(file_path: pathPath) -> typeList[typeDict[str, typeAny]]:
-    """Audits a Dockerfile for baseline runtime pinning, OCI labels, and go.work initialization."""
+    """Audits a Dockerfile for baseline runtime pinning, OCI labels, and lockfile-reproducible builds."""
     violations: typeList[typeDict[str, typeAny]] = []
     try:
         content = file_path.read_text(encoding="utf-8", errors="ignore")
@@ -140,8 +140,12 @@ def audit_dockerfile_impl(file_path: pathPath) -> typeList[typeDict[str, typeAny
 
     lines = content.splitlines()
     has_oci_label = False
-    clones_toolbox = "/workspace/microservice-toolbox" in content
-    has_gowork_init = "go work init" in content
+    is_helper_or_test_dockerfile = (
+        file_path.name != "Dockerfile"
+        or "scripts" in file_path.parts
+        or "00-Environment" in file_path.parts
+        or "sandbox-testing" in file_path.parts
+    )
 
     for idx, line in enumerate(lines, 1):
         stripped = line.strip()
@@ -183,40 +187,35 @@ def audit_dockerfile_impl(file_path: pathPath) -> typeList[typeDict[str, typeAny
                     "message": f"Alpine base '{image_ref}' violates Fixed Version Rule (must pin to alpine:3.20).",
                 })
 
-        if clones_toolbox and "GOWORK=off" in stripped:
-            violations.append({
-                "file": str(file_path),
-                "line": idx,
-                "rule": "DOCKERFILE_GOWORK_DISABLED",
-                "message": (
-                    "Dockerfile clones sibling Go modules into /workspace/* but disables go.work via GOWORK=off. "
-                    "Initialize go.work with 'go work init' so cloned develop modules are used."
-                ),
-            })
+        if not is_helper_or_test_dockerfile:
+            if reSearch(r"\bgit\s+clone\b.*(?:-b|--branch)\s+(?:develop|main|master)\b", stripped):
+                violations.append({
+                    "file": str(file_path),
+                    "line": idx,
+                    "rule": "DOCKERFILE_UNPINNED_GIT_CLONE",
+                    "message": (
+                        "Dockerfile clones a floating branch ('-b develop/main/master'), breaking build reproducibility. "
+                        "Build from committed go.mod/go.sum (GOWORK=off go mod verify) or fetch exact 40-char SHAs from fleet-ffi.lock."
+                    ),
+                })
 
-    is_helper_or_test_dockerfile = (
-        file_path.name != "Dockerfile"
-        or "scripts" in file_path.parts
-        or "00-Environment" in file_path.parts
-        or "sandbox-testing" in file_path.parts
-    )
+            if "go work init" in stripped:
+                violations.append({
+                    "file": str(file_path),
+                    "line": idx,
+                    "rule": "DOCKERFILE_GOWORK_OVERRIDE",
+                    "message": (
+                        "Dockerfile runs 'go work init', which silently overrides locked go.mod/go.sum versions. "
+                        "Build with GOWORK=off against committed go.mod/go.sum or exact SHAs in fleet-ffi.lock."
+                    ),
+                })
+
     if not has_oci_label and not is_helper_or_test_dockerfile:
         violations.append({
             "file": str(file_path),
             "line": 1,
             "rule": "DOCKERFILE_MISSING_OCI_LABEL",
             "message": "Dockerfile is missing 'LABEL org.opencontainers.image.source=\"https://github.com/Bastien-Antigravity/...\"' for GHCR package linkage.",
-        })
-
-    if clones_toolbox and not has_gowork_init:
-        violations.append({
-            "file": str(file_path),
-            "line": 1,
-            "rule": "DOCKERFILE_MISSING_GOWORK",
-            "message": (
-                "Dockerfile clones sibling Go repositories into /workspace/* without running 'go work init'. "
-                "Because go.mod has no local replace directives, 'go work init' is required to resolve cloned /workspace modules."
-            ),
         })
 
     return violations
@@ -307,20 +306,25 @@ def audit_unit_test_isolation_impl(
     sibling_escape_re = reCompile(
         r"""(?:readFileSync|ReadFile|open)\s*\([^)]*(?:\.\./){2,}(?:config-server|watchdog-agent|notif-server|log-server|tele-remote|web-interface|docker-deployment|obsidian-brain)/"""
     )
+    sibling_bin_re = reCompile(
+        r"""(?:\.\./){2,}(?:distributed-config|safe-socket|universal-logger|flexible-logger|microservice-toolbox)/bin/"""
+    )
     has_existence_guard = any(g in content for g in ("existsSync", "os.Stat", "osPathExists", ".exists()"))
-    if not has_existence_guard:
-        for idx, line in enumerate(lines, 1):
-            if sibling_escape_re.search(line):
-                violations.append({
-                    "file": str(file_path),
-                    "line": idx,
-                    "rule": "UNIT_TEST_CROSS_REPO_LEAK",
-                    "message": (
-                        "Unit test directly reads files from a sibling repository ('../../<repo>/...') without an existence guard. "
-                        "Single-repo GitHub Actions checkouts do not contain sibling repositories. "
-                        "Move cross-repository tests to sandbox-testing or guard with an existence check."
-                    ),
-                })
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith(("#", "//", "*")):
+            continue
+        if (not has_existence_guard and sibling_escape_re.search(line)) or sibling_bin_re.search(line):
+            violations.append({
+                "file": str(file_path),
+                "line": idx,
+                "rule": "UNIT_TEST_CROSS_REPO_LEAK",
+                "message": (
+                    "Unit test references files or binaries from a sibling repository ('../../<repo>/...'). "
+                    "Single-repo GitHub Actions checkouts do not contain sibling repositories. "
+                    "Use self-contained test fixtures or move cross-repository tests to sandbox-testing."
+                ),
+            })
 
     return violations
 

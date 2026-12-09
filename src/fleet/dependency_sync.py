@@ -19,7 +19,7 @@ KEY PARAMETERS:
 from os import environ as osEnviron
 from os.path import join as osPathJoin
 from pathlib import Path as pathlibPath
-from re import findall as reFindall, match as reMatch
+from re import findall as reFindall, match as reMatch, sub as reSub
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Tuple as typeTuple
 
 # -----------------------------------------------------------------------------------------------
@@ -55,7 +55,7 @@ def find_repo_manifests(*, repo_path: pathlibPath, filename: str) -> typeList[pa
         rel = candidate.relative_to(repo_path)
         if len(rel.parts) > 4:
             continue
-        if any(part in skip_parts for part in rel.parts[:-1]):
+        if any(part in skip_parts or part.endswith(".egg-info") for part in rel.parts[:-1]):
             continue
         matches.append(candidate)
     return sorted(matches)
@@ -252,5 +252,151 @@ def sync_repo_rust_lockfiles(
             if cargo_err:
                 commander._log(f"[{repo_name}] cargo update -p {pkg_name} failed: {cargo_err}", "error")
                 return False
+
+    return True
+
+
+# -----------------------------------------------------------------------------------------------
+
+_FFI_LOCK_KEY_TO_REPO: typeDict[str, str] = {
+    "SAFE_SOCKET_SHA": "safe-socket",
+    "DISTRIBUTED_CONFIG_SHA": "distributed-config",
+    "FLEXIBLE_LOGGER_SHA": "flexible-logger",
+    "UNIVERSAL_LOGGER_SHA": "universal-logger",
+    "MICROSERVICE_TOOLBOX_SHA": "microservice-toolbox",
+}
+
+
+def sync_repo_python_and_ffi_locks(
+    *,
+    commander: typeAny,
+    repo_path: pathlibPath,
+    repo_name: str,
+    upstream_shas: typeDict[str, typeTuple[str, str, bool]],
+) -> bool:
+    """Synchronizes exact 40-char commit SHAs in fleet-ffi.lock, requirements*.txt, and pyproject.toml."""
+    ffi_lock = repo_path / "fleet-ffi.lock"
+    ffi_lines: typeList[str] = []
+    has_ffi_lock = False
+    try:
+        ffi_lines = ffi_lock.read_text(encoding="utf-8").splitlines()
+        has_ffi_lock = True
+    except FileNotFoundError:
+        has_ffi_lock = False
+    except OSError as e:
+        commander._log(f"[{repo_name}] Failed to read {ffi_lock}: {e}", "error")
+        return False
+
+    if has_ffi_lock:
+        updated_ffi_lines: typeList[str] = []
+        ffi_changed = False
+        for raw_line in ffi_lines:
+            match = reMatch(r"^([A-Z0-9_]+)=([0-9a-fA-F]+)$", raw_line.strip())
+            if not match:
+                updated_ffi_lines.append(raw_line)
+                continue
+            key, locked_sha = match.group(1), match.group(2)
+            dep_repo = _FFI_LOCK_KEY_TO_REPO.get(key)
+            if not dep_repo or dep_repo not in upstream_shas or dep_repo == repo_name:
+                updated_ffi_lines.append(raw_line)
+                continue
+
+            _, remote_sha, has_unpushed = upstream_shas[dep_repo]
+            if commander.single_mode and has_unpushed:
+                commander._log(
+                    f"[{repo_name}] Upstream library '{dep_repo}' has unpushed commits or local edits. "
+                    f"Push '{dep_repo}' first or run '--fleet' topological push.",
+                    "error",
+                )
+                return False
+
+            if not commander.single_mode and has_unpushed and commander.dry_run:
+                commander._step(
+                    repo_name,
+                    f"[DRY RUN] Would update fleet-ffi.lock: {key} ({locked_sha[:12]} -> <pending {dep_repo} push>)",
+                )
+                updated_ffi_lines.append(raw_line)
+                continue
+
+            if remote_sha and locked_sha != remote_sha:
+                if commander.dry_run:
+                    commander._step(
+                        repo_name,
+                        f"[DRY RUN] Would update fleet-ffi.lock: {key} ({locked_sha[:12]} -> {remote_sha[:12]})",
+                    )
+                    updated_ffi_lines.append(raw_line)
+                else:
+                    commander._step(repo_name, f"Updating fleet-ffi.lock: {key} -> {remote_sha[:12]}")
+                    updated_ffi_lines.append(f"{key}={remote_sha}")
+                    ffi_changed = True
+            else:
+                updated_ffi_lines.append(raw_line)
+
+        if ffi_changed and not commander.dry_run:
+            try:
+                ffi_lock.write_text("\n".join(updated_ffi_lines) + "\n", encoding="utf-8")
+            except OSError as e:
+                commander._log(f"[{repo_name}] Failed to write {ffi_lock}: {e}", "error")
+                return False
+
+    py_manifests = find_repo_manifests(repo_path=repo_path, filename="requirements*.txt")
+    py_manifests.extend(find_repo_manifests(repo_path=repo_path, filename="pyproject.toml"))
+    url_pattern = r"(git\+https://github\.com/Bastien-Antigravity/([A-Za-z0-9._-]+?)(?:\.git)?@)([^#\"'\s]+)"
+
+    for manifest in py_manifests:
+        try:
+            content = manifest.read_text(encoding="utf-8")
+        except OSError as e:
+            commander._log(f"[{repo_name}] Failed to read {manifest}: {e}", "error")
+            return False
+
+        matches = reFindall(url_pattern, content)
+        if not matches:
+            continue
+
+        stale_pins: typeDict[str, str] = {}
+        for _, dep_repo, locked_ref in matches:
+            if dep_repo not in upstream_shas or dep_repo == repo_name:
+                continue
+            _, remote_sha, has_unpushed = upstream_shas[dep_repo]
+            if commander.single_mode and has_unpushed:
+                commander._log(
+                    f"[{repo_name}] Upstream Python library '{dep_repo}' has unpushed commits or local edits. "
+                    f"Push '{dep_repo}' first or run '--fleet' topological push.",
+                    "error",
+                )
+                return False
+            if not commander.single_mode and has_unpushed and commander.dry_run:
+                commander._step(
+                    repo_name,
+                    f"[DRY RUN] Would update {manifest.name}: {dep_repo} ({locked_ref[:12]} -> <pending {dep_repo} push>)",
+                )
+                continue
+            if remote_sha and locked_ref != remote_sha:
+                stale_pins[dep_repo] = remote_sha
+                if commander.dry_run:
+                    commander._step(
+                        repo_name,
+                        f"[DRY RUN] Would update {manifest.name}: {dep_repo} ({locked_ref[:12]} -> {remote_sha[:12]})",
+                    )
+
+        if stale_pins and not commander.dry_run:
+            def _replace_pin(match_obj: typeAny) -> str:
+                prefix = match_obj.group(1)
+                dep = match_obj.group(2)
+                current_ref = match_obj.group(3)
+                target_sha = stale_pins.get(dep)
+                if target_sha and current_ref != target_sha:
+                    commander._step(repo_name, f"Updating {manifest.name}: {dep} -> {target_sha[:12]}")
+                    return f"{prefix}{target_sha}"
+                return match_obj.group(0)
+
+            updated_content = reSub(url_pattern, _replace_pin, content)
+            if updated_content != content:
+                try:
+                    manifest.write_text(updated_content, encoding="utf-8")
+                except OSError as e:
+                    commander._log(f"[{repo_name}] Failed to write {manifest}: {e}", "error")
+                    return False
 
     return True

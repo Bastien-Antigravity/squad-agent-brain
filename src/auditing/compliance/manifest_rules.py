@@ -16,7 +16,7 @@ KEY PARAMETERS:
 """
 
 from pathlib import Path as pathPath
-from re import IGNORECASE as reIgnoreCase, match as reMatch, search as reSearch, split as reSplit
+from re import IGNORECASE as reIgnoreCase, compile as reCompile, match as reMatch, search as reSearch, split as reSplit
 from typing import Any as typeAny, Dict as typeDict, List as typeList
 
 # -----------------------------------------------------------------------------------------------
@@ -154,8 +154,14 @@ def audit_cargo_toml_impl(file_path: pathPath) -> typeList[typeDict[str, typeAny
 # -----------------------------------------------------------------------------------------------
 
 
+_BASTIEN_GIT_URL_RE = reCompile(
+    r"""git\+https://github\.com/Bastien-Antigravity/[A-Za-z0-9._-]+(?:\.git)?(?:@([^#"'\s]+))?"""
+)
+_HEX_SHA40_RE = reCompile(r"^[0-9a-f]{40}$")
+
+
 def audit_python_manifest_impl(file_path: pathPath) -> typeList[typeDict[str, typeAny]]:
-    """Audits pyproject.toml and requirements*.txt manifests for local filesystem dependency paths."""
+    """Audits pyproject.toml and requirements*.txt manifests for local paths and unpinned Bastien git refs."""
     violations: typeList[typeDict[str, typeAny]] = []
     try:
         content = file_path.read_text(encoding="utf-8", errors="ignore")
@@ -193,6 +199,20 @@ def audit_python_manifest_impl(file_path: pathPath) -> typeList[typeDict[str, ty
                         f"Use canonical 'git+https://github.com/Bastien-Antigravity/...' URLs and rely on bootstrap_microservice / _bastien_workspace.pth for local workspace resolution."
                     ),
                 })
+                continue
+
+            for git_match in _BASTIEN_GIT_URL_RE.finditer(code_part):
+                git_ref = git_match.group(1) or ""
+                if not _HEX_SHA40_RE.match(git_ref):
+                    violations.append({
+                        "file": str(file_path),
+                        "line": idx,
+                        "rule": "PYTHON_UNPINNED_GIT_REF",
+                        "message": (
+                            f"Unpinned Bastien-Antigravity git dependency ('{git_match.group(0)}') in {filename}. "
+                            f"Pin an exact 40-char commit SHA via '@<sha>' (auto-synced by FleetCommander sync-deps)."
+                        ),
+                    })
             continue
 
         section_match = reMatch(r"^(\[\[?)\s*(.+?)\s*(\]\]?)\s*(?:#.*)?$", stripped)
@@ -200,12 +220,13 @@ def audit_python_manifest_impl(file_path: pathPath) -> typeList[typeDict[str, ty
             current_section = section_match.group(2).strip().lower()
             continue
 
-        has_file_uri = "file://" in stripped
-        has_local_at_ref = bool(reSearch(r"@\s*(?:\.\.(?:[/\\]|$)|[/~])", stripped))
-        path_match = reSearch(r"""(?<![a-zA-Z0-9_])path\s*=\s*(["'])([^"']+)\1""", stripped)
+        code_part = reSplit(r"(?:^|\s)#", stripped, maxsplit=1)[0].strip()
+        has_file_uri = "file://" in code_part
+        has_local_at_ref = bool(reSearch(r"@\s*(?:\.\.(?:[/\\]|$)|[/~])", code_part))
+        path_match = reSearch(r"""(?<![a-zA-Z0-9_])path\s*=\s*(["'])([^"']+)\1""", code_part)
         has_external_path = bool(path_match and is_external_local_path(path_match.group(2)))
         if has_file_uri or has_local_at_ref or has_external_path:
-            detail = path_match.group(2).strip() if has_external_path else stripped
+            detail = path_match.group(2).strip() if has_external_path else code_part
             section_note = f" in [{current_section}]" if current_section else ""
             violations.append({
                 "file": str(file_path),
@@ -217,6 +238,20 @@ def audit_python_manifest_impl(file_path: pathPath) -> typeList[typeDict[str, ty
                     f"Use canonical 'git+https://github.com/Bastien-Antigravity/...' URLs and rely on bootstrap_microservice / _bastien_workspace.pth for local workspace resolution."
                 ),
             })
+            continue
+
+        for git_match in _BASTIEN_GIT_URL_RE.finditer(code_part):
+            git_ref = git_match.group(1) or ""
+            if not _HEX_SHA40_RE.match(git_ref):
+                violations.append({
+                    "file": str(file_path),
+                    "line": idx,
+                    "rule": "PYTHON_UNPINNED_GIT_REF",
+                    "message": (
+                        f"Unpinned Bastien-Antigravity git dependency ('{git_match.group(0)}') in {filename}. "
+                        f"Pin an exact 40-char commit SHA via '@<sha>' (auto-synced by FleetCommander sync-deps)."
+                    ),
+                })
 
     return violations
 

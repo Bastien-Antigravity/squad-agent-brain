@@ -19,10 +19,12 @@ import sys
 import traceback
 from pathlib import Path
 
-# Add 08-Squad-Agent root to sys.path so we can import src.*
+# Add 08-Squad-Agent root and src/ to sys.path so we can import src.* and lib.*/interfaces.*
 _root_dir = str(Path(__file__).resolve().parent)
-if _root_dir not in sys.path:
-    sys.path.insert(0, _root_dir)
+_src_dir = str(Path(__file__).resolve().parent / "src")
+for _p in (_src_dir, _root_dir):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 # Enforce environment bootstrap & configuration loading
 import src.bootstrap as bootstrap

@@ -176,13 +176,13 @@ class TestScaffoldUnits(unittest.TestCase):
         reqs = self.test_dir / "requirements.txt"
         self.assertTrue(reqs.exists(), "requirements.txt must exist")
         reqs_text = reqs.read_text(encoding="utf-8")
-        self.assertIn(
-            "microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git@develop#subdirectory=python",
+        self.assertRegex(
             reqs_text,
+            r"microservice-toolbox @ git\+https://github\.com/Bastien-Antigravity/microservice-toolbox\.git@[0-9a-f]{40}#subdirectory=python",
         )
-        self.assertIn(
-            "unilog @ git+https://github.com/Bastien-Antigravity/universal-logger.git@develop#subdirectory=unilog/python",
+        self.assertRegex(
             reqs_text,
+            r"unilog @ git\+https://github\.com/Bastien-Antigravity/universal-logger\.git@[0-9a-f]{40}#subdirectory=unilog/python",
         )
 
     def test_generate_cpp_scaffold_and_common_files(self):
@@ -254,8 +254,10 @@ class TestScaffoldUnits(unittest.TestCase):
         self.assertIn("FROM golang:1.25-alpine AS go-builder", dockerfile)
         self.assertIn("FROM python:3.12-alpine", dockerfile)
         self.assertIn("libunilog.so", dockerfile)
-        self.assertIn("git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/microservice-toolbox.git", dockerfile)
-        self.assertIn("pip install --no-cache-dir /tmp/microservice-toolbox/python", dockerfile)
+        self.assertIn("COPY fleet-ffi.lock /workspace/fleet-ffi.lock", dockerfile)
+        self.assertIn("GOWORK=off", dockerfile)
+        self.assertIn("pip install --no-cache-dir /tmp/microservice-toolbox/python /tmp/unilog-python", dockerfile)
+        self.assertTrue((self.test_dir / "fleet-ffi.lock").exists())
 
         # Makefile should NOT be generated for pure Python
         self.assertFalse((self.test_dir / "Makefile").exists())

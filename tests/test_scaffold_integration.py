@@ -106,7 +106,9 @@ class TestScaffoldIntegration(unittest.TestCase):
         dockerfile = (svc_dir / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("FROM golang:1.25-alpine AS builder", dockerfile)
         self.assertIn("FROM alpine:3.20", dockerfile)
-        self.assertIn("microservice-toolbox.git", dockerfile)
+        self.assertIn("GOWORK=off", dockerfile)
+        self.assertIn("go mod verify", dockerfile)
+        self.assertIn("microservice-toolbox", dockerfile)
 
         # 5. BDD Feature Note validation
         bdd_file = self.brain_tmp / "02-Business-BDD" / "02-Behavior-Specs" / svc_name / "FEAT-001-Initialization.md"
@@ -168,8 +170,10 @@ class TestScaffoldIntegration(unittest.TestCase):
         self.assertIn("FROM golang:1.25-alpine AS go-builder", dockerfile)
         self.assertIn("FROM python:3.12-alpine", dockerfile)
         self.assertIn("libunilog.so", dockerfile)
-        self.assertIn("git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/microservice-toolbox.git", dockerfile)
-        self.assertIn("pip install --no-cache-dir /tmp/microservice-toolbox/python", dockerfile)
+        self.assertIn("COPY fleet-ffi.lock /workspace/fleet-ffi.lock", dockerfile)
+        self.assertIn("GOWORK=off", dockerfile)
+        self.assertIn("pip install --no-cache-dir /tmp/microservice-toolbox/python /tmp/unilog-python", dockerfile)
+        self.assertTrue((svc_dir / "fleet-ffi.lock").exists())
 
         # 4. YAML Validation
         compose_content = (svc_dir / "docker-compose.yml").read_text(encoding="utf-8")

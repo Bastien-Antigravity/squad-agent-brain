@@ -22,7 +22,7 @@ KEY PARAMETERS:
 from os import symlink as osSymlink
 from os.path import relpath as osPathRelpath
 from pathlib import Path as pathPath
-from typing import Any as typeAny
+from typing import Any as typeAny, Dict as typeDict
 
 from .mfe_bdd_templates import generate_bdd_spec_impl, generate_openmfe_component_js
 from .workspace_wiring import (
@@ -49,6 +49,48 @@ def _get_logger() -> typeAny:
         import src.bootstrap as bootstrap
         _logger = bootstrap.logger
     return _logger
+
+
+# -----------------------------------------------------------------------------------------------
+
+_DEFAULT_FFI_SHAS: typeDict[str, str] = {
+    "SAFE_SOCKET_SHA": "01b0b0980b2d160af3e2a85829a6bc3c6bf64d8e",
+    "DISTRIBUTED_CONFIG_SHA": "457847d269834b46ac058049743065c5d0f1dd39",
+    "FLEXIBLE_LOGGER_SHA": "aa17cb8f150ec323f7af0008b8b77c6d1c40f9ec",
+    "UNIVERSAL_LOGGER_SHA": "8659b458a0d764a51295cd3c2cdcff7bc1c88786",
+    "MICROSERVICE_TOOLBOX_SHA": "b272e2fb1211f93908d68a5f771755cdbcde17f5",
+}
+
+
+def load_fleet_ffi_shas() -> typeDict[str, str]:
+    """Loads canonical 40-char library commit SHAs from 08-Squad-Agent/fleet-ffi.lock with pinned defaults."""
+    shas = dict(_DEFAULT_FFI_SHAS)
+    lock_path = pathPath(__file__).resolve().parents[3] / "fleet-ffi.lock"
+    try:
+        raw_text = lock_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return shas
+    for raw_line in raw_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, val = stripped.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if key in shas and len(val) == 40:
+            shas[key] = val
+    return shas
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def render_fleet_ffi_lock(shas: typeDict[str, str]) -> str:
+    """Renders canonical fleet-ffi.lock contents for scaffolded Python/C++ services."""
+    lines = ["# Canonical pinned FFI & cross-repo library revisions (auto-synced by FleetCommander)"]
+    for key in _DEFAULT_FFI_SHAS:
+        lines.append(f"{key}={shas.get(key, _DEFAULT_FFI_SHAS[key])}")
+    return "\n".join(lines) + "\n"
 
 
 # -----------------------------------------------------------------------------------------------
@@ -124,32 +166,36 @@ def generate_common_files(
         else:
             standalone_link_target = fallback_rel_target
 
-    # 1. Dockerfile (Multi-stage compliant with 12-Docker-Deployment-Standards.md)
+    # 1. Dockerfile (Multi-stage lockfile-reproducible build compliant with 12-Docker-Deployment-Standards.md)
+    ffi_shas = load_fleet_ffi_shas()
     if lang == "go":
         dockerfile = f"""# === BUILD STAGE ===
 FROM golang:1.25-alpine AS builder
 
 LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/{name}"
 
-RUN apk add --no-cache git gcc musl-dev ca-certificates tzdata
+RUN apk add --no-cache git ca-certificates tzdata
 
-WORKDIR /workspace
+ENV GOPRIVATE="github.com/Bastien-Antigravity/*" \\
+    GOWORK=off
 
-# Clone shared library modules for go.work resolution in builder stage
-RUN git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/microservice-toolbox.git /workspace/microservice-toolbox && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/distributed-config.git /workspace/distributed-config && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/safe-socket.git /workspace/safe-socket && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/universal-logger.git /workspace/universal-logger && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/flexible-logger.git /workspace/flexible-logger
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=secret,id=fleet_token \\
+    set -eu; \\
+    if [ -s /run/secrets/fleet_token ]; then \\
+      export GIT_CONFIG_GLOBAL=/tmp/fleet.gitconfig; \\
+      TOKEN=$(tr -d '[:space:]' < /run/secrets/fleet_token); \\
+      git config --file "$GIT_CONFIG_GLOBAL" url."https://x-access-token:${{TOKEN}}@github.com/Bastien-Antigravity/".insteadOf "https://github.com/Bastien-Antigravity/"; \\
+    fi; \\
+    trap 'rm -f /tmp/fleet.gitconfig' EXIT; \\
+    go mod download && \\
+    go mod verify
 
-# Copy service source
-WORKDIR /workspace/{name}
 COPY . .
 
-# Initialize go.work across cloned /workspace modules and build binary
-RUN go work init /workspace/{name} /workspace/microservice-toolbox /workspace/distributed-config /workspace/safe-socket /workspace/universal-logger /workspace/flexible-logger && \\
-    VERSION=$(cat VERSION.txt) && \\
-    CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w -X 'github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/version.BuildVersion=${{VERSION}}'" -o /{name}-bin ./cmd/{name}
+RUN VERSION=$(tr -d '[:space:]' < VERSION.txt) && test -n "${{VERSION}}" && \\
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X 'github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/version.BuildVersion=${{VERSION}}'" -o /{name}-bin ./cmd/{name}
 
 # === RUNTIME STAGE ===
 FROM alpine:3.20
@@ -161,7 +207,7 @@ RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /{name}
 
 COPY --from=builder /{name}-bin /{name}/{name}
-COPY --from=builder /workspace/{name}/VERSION.txt ./VERSION.txt
+COPY --from=builder /src/VERSION.txt ./VERSION.txt
 
 ENTRYPOINT ["/{name}/{name}"]
 """
@@ -176,7 +222,7 @@ RUN apk add --no-cache musl-dev gcc git
 WORKDIR /workspace/{name}
 COPY . .
 
-RUN cargo build --release
+RUN if [ -f Cargo.lock ]; then cargo build --release --locked; else cargo build --release; fi
 
 # === RUNTIME STAGE ===
 FROM alpine:3.20
@@ -193,21 +239,40 @@ COPY --from=builder /workspace/{name}/VERSION.txt ./VERSION.txt
 ENTRYPOINT ["/{name}/{name}"]
 """
     elif lang == "cpp":
+        create_file(target_dir / "fleet-ffi.lock", render_fleet_ffi_lock(ffi_shas), dry_run)
         dockerfile = f"""# === BUILD STAGE (Compile CGO shared libraries + C++ binary) ===
 FROM golang:1.25-alpine AS go-builder
 
 LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/{name}"
 
 WORKDIR /workspace
-RUN apk add --no-cache git gcc musl-dev libc-dev
-RUN git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/microservice-toolbox.git /workspace/microservice-toolbox && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/distributed-config.git /workspace/distributed-config && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/safe-socket.git /workspace/safe-socket && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/universal-logger.git /workspace/universal-logger && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/flexible-logger.git /workspace/flexible-logger && \\
-    go work init /workspace/microservice-toolbox /workspace/distributed-config /workspace/safe-socket /workspace/universal-logger /workspace/flexible-logger && \\
-    cd /workspace/distributed-config && go build -buildmode=c-shared -o /workspace/libdistconf.so ./cmd/libdistconf && \\
-    cd /workspace/universal-logger && go build -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge
+RUN apk add --no-cache git gcc musl-dev libc-dev ca-certificates
+
+ENV GOPRIVATE="github.com/Bastien-Antigravity/*" \\
+    GOWORK=off
+
+COPY fleet-ffi.lock /workspace/fleet-ffi.lock
+RUN --mount=type=secret,id=fleet_token \\
+    set -eu; \\
+    if [ -s /run/secrets/fleet_token ]; then \\
+      export GIT_CONFIG_GLOBAL=/tmp/fleet.gitconfig; \\
+      TOKEN=$(tr -d '[:space:]' < /run/secrets/fleet_token); \\
+      git config --file "$GIT_CONFIG_GLOBAL" url."https://x-access-token:${{TOKEN}}@github.com/Bastien-Antigravity/".insteadOf "https://github.com/Bastien-Antigravity/"; \\
+    fi; \\
+    trap 'rm -f /tmp/fleet.gitconfig' EXIT; \\
+    . /workspace/fleet-ffi.lock; \\
+    test -n "${{MICROSERVICE_TOOLBOX_SHA}}" && test -n "${{DISTRIBUTED_CONFIG_SHA}}" && test -n "${{UNIVERSAL_LOGGER_SHA}}"; \\
+    git init /workspace/microservice-toolbox && \\
+    git -C /workspace/microservice-toolbox fetch --depth 1 https://github.com/Bastien-Antigravity/microservice-toolbox.git "${{MICROSERVICE_TOOLBOX_SHA}}" && \\
+    git -C /workspace/microservice-toolbox checkout FETCH_HEAD && \\
+    git init /workspace/distributed-config && \\
+    git -C /workspace/distributed-config fetch --depth 1 https://github.com/Bastien-Antigravity/distributed-config.git "${{DISTRIBUTED_CONFIG_SHA}}" && \\
+    git -C /workspace/distributed-config checkout FETCH_HEAD && \\
+    git init /workspace/universal-logger && \\
+    git -C /workspace/universal-logger fetch --depth 1 https://github.com/Bastien-Antigravity/universal-logger.git "${{UNIVERSAL_LOGGER_SHA}}" && \\
+    git -C /workspace/universal-logger checkout FETCH_HEAD && \\
+    cd /workspace/distributed-config && go mod download && go mod verify && CGO_ENABLED=1 go build -buildmode=c-shared -o /workspace/libdistconf.so ./cmd/libdistconf && \\
+    cd /workspace/universal-logger && go mod download && go mod verify && CGO_ENABLED=1 go build -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge
 
 FROM alpine:3.20 AS cpp-builder
 RUN apk add --no-cache g++ make
@@ -217,7 +282,7 @@ COPY --from=go-builder /workspace/libdistconf.so /usr/local/lib/libdistconf.so
 COPY --from=go-builder /workspace/distributed-config/distconf/libdistconf /workspace/distributed-config/distconf/libdistconf
 WORKDIR /workspace/{name}
 COPY . .
-RUN VERSION=$(cat VERSION.txt) && \\
+RUN VERSION=$(tr -d '[:space:]' < VERSION.txt) && test -n "${{VERSION}}" && \\
     g++ -std=c++17 -O2 -Wall -Wextra -DAPP_VERSION=\\"${{VERSION}}\\" -Isrc -I/workspace/microservice-toolbox/cpp/include -I/workspace/distributed-config/distconf/libdistconf src/main.cpp -o /{name}-bin -L/usr/local/lib -ldistconf
 
 # === RUNTIME STAGE ===
@@ -232,6 +297,7 @@ COPY --from=cpp-builder /workspace/{name}/VERSION.txt ./VERSION.txt
 ENTRYPOINT ["/{name}/{name}"]
 """
     else:
+        create_file(target_dir / "fleet-ffi.lock", render_fleet_ffi_lock(ffi_shas), dry_run)
         dockerfile = f"""# === BUILD STAGE (Compile CGO libunilog.so) ===
 FROM golang:1.25-alpine AS go-builder
 
@@ -239,16 +305,33 @@ LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/{n
 
 WORKDIR /workspace
 
-RUN apk add --no-cache git gcc musl-dev libc-dev
+RUN apk add --no-cache git gcc musl-dev libc-dev ca-certificates
 
-RUN git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/microservice-toolbox.git /workspace/microservice-toolbox && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/distributed-config.git /workspace/distributed-config && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/safe-socket.git /workspace/safe-socket && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/universal-logger.git /workspace/universal-logger && \\
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/flexible-logger.git /workspace/flexible-logger && \\
-    go work init /workspace/microservice-toolbox /workspace/distributed-config /workspace/safe-socket /workspace/universal-logger /workspace/flexible-logger && \\
+ENV GOPRIVATE="github.com/Bastien-Antigravity/*" \\
+    GOWORK=off
+
+COPY fleet-ffi.lock /workspace/fleet-ffi.lock
+
+RUN --mount=type=secret,id=fleet_token \\
+    set -eu; \\
+    if [ -s /run/secrets/fleet_token ]; then \\
+      export GIT_CONFIG_GLOBAL=/tmp/fleet.gitconfig; \\
+      TOKEN=$(tr -d '[:space:]' < /run/secrets/fleet_token); \\
+      git config --file "$GIT_CONFIG_GLOBAL" url."https://x-access-token:${{TOKEN}}@github.com/Bastien-Antigravity/".insteadOf "https://github.com/Bastien-Antigravity/"; \\
+    fi; \\
+    trap 'rm -f /tmp/fleet.gitconfig' EXIT; \\
+    . /workspace/fleet-ffi.lock; \\
+    test -n "${{UNIVERSAL_LOGGER_SHA}}" && test -n "${{MICROSERVICE_TOOLBOX_SHA}}"; \\
+    git init /workspace/universal-logger && \\
+    git -C /workspace/universal-logger fetch --depth 1 https://github.com/Bastien-Antigravity/universal-logger.git "${{UNIVERSAL_LOGGER_SHA}}" && \\
+    git -C /workspace/universal-logger checkout FETCH_HEAD && \\
+    git init /workspace/microservice-toolbox && \\
+    git -C /workspace/microservice-toolbox fetch --depth 1 https://github.com/Bastien-Antigravity/microservice-toolbox.git "${{MICROSERVICE_TOOLBOX_SHA}}" && \\
+    git -C /workspace/microservice-toolbox checkout FETCH_HEAD && \\
     cd /workspace/universal-logger && \\
-    go build -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge
+    go mod download && \\
+    go mod verify && \\
+    CGO_ENABLED=1 go build -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge
 
 # === PYTHON RUNTIME STAGE ===
 FROM python:3.12-alpine
@@ -259,17 +342,17 @@ RUN apk add --no-cache ca-certificates tzdata git build-base
 
 WORKDIR /{name}
 
-# Install compiled libunilog.so system-wide
+# Install compiled libunilog.so and pinned ecosystem Python packages from builder stage
 COPY --from=go-builder /workspace/libunilog.so /usr/local/lib/libunilog.so
+COPY --from=go-builder /workspace/microservice-toolbox/python /tmp/microservice-toolbox/python
+COPY --from=go-builder /workspace/universal-logger/unilog/python /tmp/unilog-python
 
-# Clone & install microservice-toolbox python package
-RUN git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/microservice-toolbox.git /tmp/microservice-toolbox && \\
-    pip install --no-cache-dir /tmp/microservice-toolbox/python && \\
-    rm -rf /tmp/microservice-toolbox
-
-# Install service dependencies
+# Install service dependencies and pinned ecosystem packages
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN grep -v "git+https://github.com/Bastien-Antigravity" requirements.txt > /tmp/requirements.txt && \\
+    pip install --no-cache-dir -r /tmp/requirements.txt && \\
+    pip install --no-cache-dir /tmp/microservice-toolbox/python /tmp/unilog-python && \\
+    rm -rf /tmp/requirements.txt /tmp/microservice-toolbox /tmp/unilog-python
 
 # Copy service source
 COPY . .

@@ -19,7 +19,6 @@ KEY PARAMETERS:
 - port: Primary capability listen port.
 """
 
-from os.path import relpath as osPathRelpath
 from pathlib import Path as pathPath
 from typing import Optional as typeOptional
 
@@ -28,6 +27,7 @@ from src.lifecycle.scaffolder.common import (
     _resolve_brain_name,
     create_file,
     generate_openmfe_component_js,
+    load_fleet_ffi_shas,
     resolve_workspace_root,
 )
 
@@ -297,8 +297,9 @@ class StatusPayload:
     create_file(target_dir / "src/models/status.py", status_py, dry_run)
 
     # 5. requirements.txt
-    reqs_txt = """microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git@develop#subdirectory=python
-unilog @ git+https://github.com/Bastien-Antigravity/universal-logger.git@develop#subdirectory=unilog/python
+    ffi_shas = load_fleet_ffi_shas()
+    reqs_txt = f"""microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git@{ffi_shas["MICROSERVICE_TOOLBOX_SHA"]}#subdirectory=python
+unilog @ git+https://github.com/Bastien-Antigravity/universal-logger.git@{ffi_shas["UNIVERSAL_LOGGER_SHA"]}#subdirectory=unilog/python
 fastapi
 uvicorn
 pytest
