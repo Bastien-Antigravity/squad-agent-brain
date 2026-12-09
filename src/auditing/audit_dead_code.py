@@ -30,6 +30,7 @@ from ast import (
     FunctionDef as astFunctionDef,
     Import as astImport,
     ImportFrom as astImportFrom,
+    Load as astLoad,
     Name as astName,
     parse as astParse,
     unparse as astUnparse,
@@ -42,7 +43,7 @@ from re import compile as reCompile, match as reMatch
 from shutil import which as shutilWhich
 from subprocess import TimeoutExpired as subprocessTimeoutExpired, run as subprocessRun
 from sys import executable as sysExecutable, exit as sysExit, path as sysPath
-from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Set as typeSet
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Set as typeSet, Tuple as typeTuple
 
 try:
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
@@ -288,43 +289,126 @@ def _audit_rust_dead_code(*, repo_path: pathPath) -> typeDict[str, typeList[type
 # -----------------------------------------------------------------------------------------------
 
 
-def _fallback_python_unused_imports(*, py_file: pathPath) -> typeList[typeDict[str, typeAny]]:
-    """Pure-AST unused import detector used when ruff is unavailable."""
+def _fallback_python_unused_imports(
+    *,
+    py_file: pathPath,
+    repo_path: pathPath,
+    text_by_file: typeDict[str, str],
+    internal_prefixes: typeTuple[str, ...],
+) -> typeList[typeDict[str, typeAny]]:
+    """Pure-AST unused-import and F811 redefinition detector used when ruff is unavailable."""
     findings: typeList[typeDict[str, typeAny]] = []
     if py_file.name == "__init__.py":
         return findings
     try:
-        content = py_file.read_text(encoding="utf-8", errors="ignore")
+        resolved_path = str(py_file.resolve())
+        content = text_by_file.get(resolved_path)
+        if content is None:
+            content = py_file.read_text(encoding="utf-8", errors="ignore")
         lines = content.splitlines()
         tree = astParse(content, filename=str(py_file))
     except (OSError, SyntaxError):
         return findings
 
-    used_names: typeSet[str] = set()
-    for node in astWalk(tree):
-        if isinstance(node, astName):
-            used_names.add(node.id)
+    def _is_suppressed(lineno: int) -> bool:
+        cur = lines[lineno - 1] if 1 <= lineno <= len(lines) else ""
+        prev = lines[lineno - 2] if lineno >= 2 and (lineno - 2) < len(lines) else ""
+        return any(tag in cur or tag in prev for tag in ("noqa", "safe:ignore"))
+
+    def _collect_nested_rebind_names(fn_node: typeAny) -> typeDict[str, int]:
+        rebinds: typeDict[str, int] = {}
+        for sub in astWalk(fn_node):
+            if isinstance(sub, (astImport, astImportFrom)):
+                for alias in sub.names:
+                    if alias.name == "*":
+                        continue
+                    bound = alias.asname or alias.name.split(".")[0]
+                    rebinds.setdefault(bound, sub.lineno)
+        return rebinds
+
+    top_level_imports: typeDict[str, int] = {}
+    nested_rebinds: typeDict[str, typeList[int]] = {}
+    used_outside_rebind: typeSet[str] = set()
 
     for node in tree.body:
-        if isinstance(node, (astImport, astImportFrom)):
-            if isinstance(node, astImportFrom) and node.module == "__future__":
+        if isinstance(node, (astFunctionDef, astAsyncFunctionDef, astClassDef)):
+            fn_rebinds = _collect_nested_rebind_names(node)
+            for bound, lineno in fn_rebinds.items():
+                nested_rebinds.setdefault(bound, []).append(lineno)
+            for sub in astWalk(node):
+                if isinstance(sub, astName) and isinstance(sub.ctx, astLoad):
+                    if sub.id not in fn_rebinds:
+                        used_outside_rebind.add(sub.id)
+        else:
+            for sub in astWalk(node):
+                if isinstance(sub, astName) and isinstance(sub.ctx, astLoad):
+                    used_outside_rebind.add(sub.id)
+
+    for node in tree.body:
+        if not isinstance(node, (astImport, astImportFrom)):
+            continue
+        if isinstance(node, astImportFrom) and node.module == "__future__":
+            continue
+        if _is_suppressed(node.lineno):
+            continue
+        ctx_window = "\n".join(lines[max(0, node.lineno - 6):min(len(lines), node.lineno + 5)])
+        if any(tok in ctx_window for tok in ("ImportError", "ModuleNotFoundError", "TYPE_CHECKING")):
+            continue
+
+        for alias in node.names:
+            if alias.name == "*":
                 continue
-            line_text = lines[node.lineno - 1] if 1 <= node.lineno <= len(lines) else ""
-            if "noqa" in line_text or "safe:ignore" in line_text:
+            bound = alias.asname or alias.name.split(".")[0]
+            if bound in top_level_imports and bound not in used_outside_rebind:
+                findings.append({
+                    "language": "python",
+                    "rule": "DEAD_CODE_PY_F811",
+                    "severity": "ERROR",
+                    "file": resolved_path,
+                    "line": node.lineno,
+                    "message": f"Redefinition of unused `{bound}` from line {top_level_imports[bound]}",
+                })
                 continue
-            for alias in node.names:
-                if alias.name == "*":
+            top_level_imports[bound] = node.lineno
+
+            if isinstance(node, astImportFrom):
+                is_internal = (node.level or 0) > 0 or any(
+                    f"{node.module or ''}.".startswith(pfx) for pfx in internal_prefixes
+                )
+            else:
+                is_internal = any(f"{alias.name}.".startswith(pfx) for pfx in internal_prefixes)
+
+            if bound not in used_outside_rebind:
+                if bound in nested_rebinds:
+                    for rebind_line in nested_rebinds[bound]:
+                        if not _is_suppressed(rebind_line):
+                            findings.append({
+                                "language": "python",
+                                "rule": "DEAD_CODE_PY_F811",
+                                "severity": "ERROR",
+                                "file": resolved_path,
+                                "line": rebind_line,
+                                "message": f"Redefinition of unused `{bound}` from line {node.lineno}",
+                            })
                     continue
-                bound = alias.asname or alias.name.split(".")[0]
-                if bound not in used_names:
-                    findings.append({
-                        "language": "python",
-                        "rule": "DEAD_CODE_PY_UNUSED_IMPORT",
-                        "severity": "ERROR",
-                        "file": str(py_file),
-                        "line": node.lineno,
-                        "message": f"Unused import '{bound}'",
-                    })
+
+                if is_internal:
+                    if repo_path.name in LIBRARY_REPOS or "facade" in py_file.parts:
+                        continue
+                    if bound and any(
+                        other_path != resolved_path and bound in other_txt
+                        for other_path, other_txt in text_by_file.items()
+                    ):
+                        continue
+
+                findings.append({
+                    "language": "python",
+                    "rule": "DEAD_CODE_PY_F401",
+                    "severity": "ERROR",
+                    "file": resolved_path,
+                    "line": node.lineno,
+                    "message": f"`{bound}` imported but unused",
+                })
     return findings
 
 
@@ -488,12 +572,19 @@ def _audit_python_dead_code(
         for pf in prod_py_files:
             if diff_only and pf.resolve() not in modified_files:
                 continue
-            fallback_hits = _fallback_python_unused_imports(py_file=pf)
-            if diff_only or pf.resolve() in modified_files:
-                errors.extend(fallback_hits)
-            else:
-                for hit in fallback_hits:
-                    hit["severity"] = "ADVISORY"
+            fallback_hits = _fallback_python_unused_imports(
+                py_file=pf,
+                repo_path=repo_path,
+                text_by_file=text_by_file,
+                internal_prefixes=internal_prefixes,
+            )
+            is_modified = pf.resolve() in modified_files
+            for hit in fallback_hits:
+                is_hard_error = (hit.get("rule") == "DEAD_CODE_PY_F811") or diff_only or is_modified
+                hit["severity"] = "ERROR" if is_hard_error else "ADVISORY"
+                if is_hard_error:
+                    errors.append(hit)
+                else:
                     advisories.append(hit)
 
     # 2. Cross-file AST Symbol Reachability (ADVISORY — exempts entrypoints, decorators, Protocols, COMMANDS_MAP, tests)

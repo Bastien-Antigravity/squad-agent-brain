@@ -210,8 +210,8 @@ def test_over_engineering_advisories_never_block_strict_lean(tmp_path: Path) -> 
     assert violations == [], f"Advisory over-engineering findings must NOT fail --strict-lean: {violations}"
 
 
-def test_dead_code_protects_facade_reexports_and_flags_f811_and_diff_unused(tmp_path: Path) -> None:
-    """Verifies Python dead-code auditor protects re-exports while flagging F811 and --diff unused stdlib imports."""
+def test_dead_code_protects_facade_reexports_and_flags_f811_and_diff_unused(tmp_path: Path, monkeypatch) -> None:
+    """Verifies Python dead-code auditor protects re-exports while flagging F811 in both ruff and pure-AST fallback modes."""
     repo = tmp_path / "sample-py-svc"
     (repo / "src" / "facade").mkdir(parents=True)
     (repo / "src" / "facade" / "sub.py").write_text("PUBLIC_VAL = 42\n", encoding="utf-8")
@@ -226,12 +226,19 @@ def test_dead_code_protects_facade_reexports_and_flags_f811_and_diff_unused(tmp_
         "    return osPathJoin('a', 'b')\n",
         encoding="utf-8",
     )
-    res = _audit_python_dead_code(repo_path=repo, diff_only=False)
-    err_files = [Path(e["file"]).name for e in res["errors"]]
-    adv_files = [Path(a["file"]).name for a in res["advisories"]]
-    assert "proxy.py" not in err_files
-    assert "proxy.py" not in adv_files
-    assert any(e["rule"] == "DEAD_CODE_PY_F811" and Path(e["file"]).name == "buggy.py" for e in res["errors"])
+
+    for mode in ("default", "ast_fallback"):
+        if mode == "ast_fallback":
+            monkeypatch.setattr("src.auditing.audit_dead_code.find_tool_binary", lambda **kw: None)
+        res = _audit_python_dead_code(repo_path=repo, diff_only=False)
+        err_files = [Path(e["file"]).name for e in res["errors"]]
+        adv_files = [Path(a["file"]).name for a in res["advisories"]]
+        assert "proxy.py" not in err_files, f"mode={mode} errors={res['errors']}"
+        assert "proxy.py" not in adv_files, f"mode={mode} advisories={res['advisories']}"
+        assert any(
+            e["rule"] == "DEAD_CODE_PY_F811" and Path(e["file"]).name == "buggy.py"
+            for e in res["errors"]
+        ), f"mode={mode} errors={res['errors']}"
 
 
 def test_architecture_soc_tier_config_secret_and_test_regression(tmp_path: Path) -> None:
