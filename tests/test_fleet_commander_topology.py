@@ -138,6 +138,91 @@ class TestFleetCommanderTopology(unittest.TestCase):
 
     # -----------------------------------------------------------------------------------------------
 
+    def test_sync_deps_includes_repositories_excluded_from_compliance(self) -> None:
+        """Compliance exclusions must not skip dependency synchronization."""
+        repo_dir = self.tmp_dir / "sample-svc"
+        (repo_dir / ".git").mkdir(parents=True)
+        commander = FleetCommander(str(self.tmp_dir), dry_run=True, target_repo="sample-svc")
+        commander.excluded_repos.add("sample-svc")
+
+        with patch.object(commander, "_collect_upstream_develop_shas", return_value={}), \
+             patch.object(commander, "sync_repo_dependencies", return_value=True) as sync_dependencies:
+            failures = commander.execute_sync_deps()
+
+        self.assertEqual(failures, 0)
+        sync_dependencies.assert_called_once_with(
+            repo_path=repo_dir,
+            repo_name="sample-svc",
+            upstream_shas={},
+        )
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_fleet_push_syncs_dependencies_for_compliance_excluded_repository(self) -> None:
+        """Excluded repositories still run the dependency/build gate before push."""
+        repo_dir = self.tmp_dir / "sample-svc"
+        (repo_dir / ".git").mkdir(parents=True)
+        commander = FleetCommander(str(self.tmp_dir), dry_run=True, target_repo="sample-svc")
+        commander.excluded_repos.add("sample-svc")
+        commands = []
+
+        def fake_run(cmd, cwd, env=None):
+            commands.append(cmd)
+            if cmd == ["git", "--version"]:
+                return "git version 2.45.0", None
+            if cmd == ["git", "rev-parse", "--abbrev-ref", "HEAD"]:
+                return "develop", None
+            return "", None
+
+        with patch.object(commander, "_collect_upstream_develop_shas", return_value={}), \
+             patch.object(commander, "_run_command", side_effect=fake_run), \
+             patch.object(commander, "sync_repo_dependencies", return_value=False) as sync_dependencies:
+            failures = commander.execute_fleet_push()
+
+        self.assertEqual(failures, 1)
+        sync_dependencies.assert_called_once_with(
+            repo_path=repo_dir,
+            repo_name="sample-svc",
+            upstream_shas={},
+        )
+        self.assertNotIn(["git", "push", "origin", "develop"], commands)
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_rebase_fallback_resyncs_dependencies_for_compliance_excluded_repository(self) -> None:
+        """A rebase must rerun dependency verification even when compliance audits are excluded."""
+        repo_dir = self.tmp_dir / "sample-svc"
+        repo_dir.mkdir()
+        commander = FleetCommander(str(self.tmp_dir), dry_run=False, target_repo="sample-svc")
+        commander.excluded_repos.add("sample-svc")
+        push_attempts = 0
+
+        def fake_run(cmd, cwd, env=None):
+            nonlocal push_attempts
+            if cmd == ["git", "push", "origin", "develop"]:
+                push_attempts += 1
+                if push_attempts == 1:
+                    return "", "! [rejected] develop -> develop (non-fast-forward)"
+            return "", None
+
+        with patch.object(commander, "_run_command", side_effect=fake_run), \
+             patch.object(commander, "_collect_upstream_develop_shas", return_value={}), \
+             patch.object(commander, "sync_repo_dependencies", return_value=True) as sync_dependencies:
+            pushed = commander._push_with_rebase_fallback(
+                repo_path=repo_dir,
+                name="sample-svc",
+                branch="develop",
+            )
+
+        self.assertTrue(pushed)
+        sync_dependencies.assert_called_once_with(
+            repo_path=repo_dir,
+            repo_name="sample-svc",
+            upstream_shas={},
+        )
+
+    # -----------------------------------------------------------------------------------------------
+
     def test_parent_vault_sorts_after_all_submodules_and_before_sandbox(self) -> None:
         """obsidian-brain must sort after all Tier 3 submodules (even z-prefixed) and before sandbox-testing."""
         shuffled = [
@@ -314,7 +399,6 @@ class TestFleetCommanderTopology(unittest.TestCase):
                 repo_path=repo_dir,
                 name="sample-svc",
                 branch="develop",
-                is_excluded=True,
             )
 
         self.assertFalse(ok)

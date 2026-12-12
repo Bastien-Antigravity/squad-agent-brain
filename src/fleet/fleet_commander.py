@@ -547,10 +547,6 @@ class FleetCommander:
                 results.append(f"{name}: [SKIP] Not a git repository")
                 continue
 
-            if name in self.excluded_repos or repo in self.excluded_repos:
-                results.append(f"{name}: [SKIP] Excluded from compliance")
-                continue
-
             ok = self.sync_repo_dependencies(repo_path=repo_path, repo_name=name, upstream_shas=upstream_shas)
             if ok:
                 results.append(f"{name}: [OK]")
@@ -586,7 +582,6 @@ class FleetCommander:
         repo_path: pathlibPath,
         name: str,
         branch: str,
-        is_excluded: bool,
     ) -> bool:
         """Pushes to origin/<branch>, safely rebasing and re-verifying lockfiles on non-fast-forward."""
         repo_path_str = str(repo_path)
@@ -603,27 +598,26 @@ class FleetCommander:
                 self._log(f"[{name}] Rebase conflict (aborted cleanly): {rebase_err}", "error")
                 return False
 
-            if not is_excluded:
-                dep_ok = self.sync_repo_dependencies(
-                    repo_path=repo_path,
-                    repo_name=name,
-                    upstream_shas=self._collect_upstream_develop_shas(),
-                )
-                if not dep_ok:
-                    self._log(f"[{name}] Post-rebase dependency sync / build failed.", "error")
-                    return False
+            dep_ok = self.sync_repo_dependencies(
+                repo_path=repo_path,
+                repo_name=name,
+                upstream_shas=self._collect_upstream_develop_shas(),
+            )
+            if not dep_ok:
+                self._log(f"[{name}] Post-rebase dependency sync / build failed.", "error")
+                return False
 
-                post_status, _ = self._run_command(["git", "status", "--porcelain"], repo_path_str)
-                if post_status.strip():
-                    self._step(name, "Committing lockfile updates after rebase")
-                    self._run_command(["git", "add", "."], repo_path_str)
-                    _, post_commit_err = self._run_command(
-                        ["git", "commit", "-m", "chore(deps): sync lockfiles after rebase"],
-                        repo_path_str,
-                    )
-                    if post_commit_err:
-                        self._log(f"[{name}] Post-rebase commit failed: {post_commit_err}", "error")
-                        return False
+            post_status, _ = self._run_command(["git", "status", "--porcelain"], repo_path_str)
+            if post_status.strip():
+                self._step(name, "Committing lockfile updates after rebase")
+                self._run_command(["git", "add", "."], repo_path_str)
+                _, post_commit_err = self._run_command(
+                    ["git", "commit", "-m", "chore(deps): sync lockfiles after rebase"],
+                    repo_path_str,
+                )
+                if post_commit_err:
+                    self._log(f"[{name}] Post-rebase commit failed: {post_commit_err}", "error")
+                    return False
 
             self._step(name, f"Retrying push to origin {branch}")
             _, retry_err = self._run_command(["git", "push", "origin", branch], repo_path_str)
@@ -729,15 +723,15 @@ class FleetCommander:
                     results.append(f"{name}: [ERROR] Compliance failed (QUARANTINED)")
                     continue
 
-                dep_ok = self.sync_repo_dependencies(
-                    repo_path=repo_path,
-                    repo_name=name,
-                    upstream_shas=upstream_shas,
-                )
-                if not dep_ok:
-                    self._log(f"[{name}] Failed dependency sync / standalone build gate. Skipping push.", "error")
-                    results.append(f"{name}: [ERROR] Dependency sync / standalone gate failed (QUARANTINED)")
-                    continue
+            dep_ok = self.sync_repo_dependencies(
+                repo_path=repo_path,
+                repo_name=name,
+                upstream_shas=upstream_shas,
+            )
+            if not dep_ok:
+                self._log(f"[{name}] Failed dependency sync / standalone build gate. Skipping push.", "error")
+                results.append(f"{name}: [ERROR] Dependency sync / standalone gate failed (QUARANTINED)")
+                continue
 
             # Inspect working tree status and ahead commits BEFORE mutating Git index
             status, _ = self._run_command(["git", "status", "--porcelain"], repo_path_str)
@@ -783,7 +777,6 @@ class FleetCommander:
                     repo_path=repo_path,
                     name=name,
                     branch=branch,
-                    is_excluded=is_excluded,
                 )
                 if pushed_any:
                     upstream_shas = self._collect_upstream_develop_shas()
