@@ -155,14 +155,52 @@ def _resolve_owner_repo(*, commander: typeAny, repo_path: pathlibPath, remote_hi
 # -----------------------------------------------------------------------------------------------
 
 
+def _read_token_from_env_file(*, env_path: pathlibPath) -> str:
+    """Reads GITHUB_TOKEN, GH_TOKEN, or GHCR_TOKEN from a dotenv file without mutating os.environ."""
+    try:
+        lines = env_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return ""
+    found: typeDict[str, str] = {}
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, val = stripped.split("=", 1)
+        key = key.strip()
+        if key in ("GITHUB_TOKEN", "GH_TOKEN", "GHCR_TOKEN"):
+            cleaned = val.strip().strip('"').strip("'")
+            if cleaned:
+                found[key] = cleaned
+    return found.get("GITHUB_TOKEN") or found.get("GH_TOKEN") or found.get("GHCR_TOKEN") or ""
+
+
+# -----------------------------------------------------------------------------------------------
+
+
 def _resolve_github_api_token(*, commander: typeAny) -> str:
-    """Resolves a GitHub API bearer token from OS environment, transparently decrypting ENC(...) via AppConfig."""
+    """Resolves a GitHub API bearer token from env, AppConfig, or docker-deployment/.env, decrypting ENC(...)."""
     raw = (
         osEnviron.get("GITHUB_TOKEN")
         or osEnviron.get("GH_TOKEN")
         or osEnviron.get("GHCR_TOKEN")
         or ""
     ).strip()
+
+    if not raw and commander.config is not None:
+        cfg_data = getattr(commander.config, "data", None)
+        if isinstance(cfg_data, dict):
+            gh_cfg = cfg_data.get("capabilities", {}).get("squad_agent", {}).get("github", {})
+            if isinstance(gh_cfg, dict):
+                raw = str(gh_cfg.get("token") or gh_cfg.get("ghcr_token") or "").strip()
+
+    if not raw and getattr(commander, "base_path", None):
+        base = pathlibPath(commander.base_path)
+        for env_path in (base / "docker-deployment" / ".env", base / ".env"):
+            raw = _read_token_from_env_file(env_path=env_path)
+            if raw:
+                break
+
     if raw.startswith("ENC(") and commander.config is not None:
         raw = commander.config.decrypt_secret(raw)
     return raw

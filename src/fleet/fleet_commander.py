@@ -432,9 +432,21 @@ class FleetCommander:
     # COMMAND 1: STATUS
     # -----------------------------------------------------------------------------------------------
 
-    def execute_fleet_status(self) -> None:
-        """Audits git status, active branch, and working tree purity across repos in topological order."""
-        execute_fleet_status_impl(commander=self, topological_tiers=self.topological_tiers)
+    def execute_fleet_status(
+        self,
+        *,
+        wait_ci: bool = True,
+        local_only: bool = False,
+        ci_timeout_sec: int = 900,
+    ) -> int:
+        """Audits git status, active branch, working tree purity, and GitHub Actions CI/GHCR status."""
+        return execute_fleet_status_impl(
+            commander=self,
+            topological_tiers=self.topological_tiers,
+            wait_ci=wait_ci,
+            local_only=local_only,
+            ci_timeout_sec=ci_timeout_sec,
+        )
 
     # -----------------------------------------------------------------------------------------------
 
@@ -859,6 +871,9 @@ def main() -> None:
     parser.add_argument("--tag", "-t", type=str, help="Attach a Git tag to the commit and push it")
     parser.add_argument("--force-tag", action="store_true", help="Allow --tag to differ from VERSION.txt (v<semver>)")
     parser.add_argument("--skip-dep-sync", action="store_true", help="Skip automatic Go/Rust lockfile sync and standalone build checks")
+    parser.add_argument("--no-wait-ci", action="store_true", help="For status: report current GitHub Actions state without waiting for completion")
+    parser.add_argument("--local-only", action="store_true", help="For status: check local git state only without calling GitHub Actions API")
+    parser.add_argument("--ci-timeout", type=int, default=900, help="For status: max seconds to wait for GitHub Actions CI/GHCR completion (default: 900)")
 
     args = parser.parse_args()
 
@@ -877,7 +892,13 @@ def main() -> None:
     )
 
     if args.action == "status":
-        commander.execute_fleet_status()
+        failures = commander.execute_fleet_status(
+            wait_ci=not args.no_wait_ci,
+            local_only=args.local_only,
+            ci_timeout_sec=args.ci_timeout,
+        )
+        if failures > 0:
+            sysExit(1)
     elif args.action == "sync":
         commander.execute_fleet_sync()
     elif args.action == "sync-deps":

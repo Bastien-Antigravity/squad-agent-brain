@@ -16,6 +16,7 @@ KEY PARAMETERS:
 - tmp_path: Pytest isolated temporary directory fixture.
 """
 
+from datetime import datetime as dtDateTime, timezone as dtTimezone
 from json import loads as jsonLoads
 from pathlib import Path as pathlibPath
 from unittest.mock import MagicMock as mockMagicMock
@@ -31,6 +32,7 @@ from src.auditing.compliance.manifest_rules import (
     audit_python_manifest_impl,
 )
 from src.auditing.debloat_audit import get_default_baseline_path, make_debloat_finding_key
+from src.fleet.github_ci_status import resolve_fleet_ci_statuses
 from src.lib.sovereignty import Sovereignty
 from src.rest.rest_handler import SquadRESTHandler
 
@@ -258,3 +260,77 @@ def test_go_mod_version_subversion_drift_and_python_manifest_gates(tmp_path: pat
 
     req_file.write_text("PyYAML==6.0.3\nrequests==2.34.2\n", encoding="utf-8")
     assert audit_python_manifest_impl(req_file) == []
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_github_ci_status_waits_for_chained_ghcr_and_ignores_dependabot(tmp_path: pathlibPath) -> None:
+    """resolve_fleet_ci_statuses waits through CI -> GHCR workflow_run, ignores dynamic Dependabot runs, and flags GHCR failures."""
+    svc_ok = tmp_path / "svc-ok"
+    (svc_ok / ".github" / "workflows").mkdir(parents=True)
+    (svc_ok / ".github" / "workflows" / "ci.yml").write_text("name: Fleet CI\n", encoding="utf-8")
+    (svc_ok / ".github" / "workflows" / "docker-publish.yml").write_text("name: GHCR\n", encoding="utf-8")
+
+    svc_fail = tmp_path / "svc-fail"
+    (svc_fail / ".github" / "workflows").mkdir(parents=True)
+    (svc_fail / ".github" / "workflows" / "ci.yml").write_text("name: Fleet CI\n", encoding="utf-8")
+    (svc_fail / ".github" / "workflows" / "docker-publish.yml").write_text("name: GHCR\n", encoding="utf-8")
+
+    fresh_iso = dtDateTime.now(dtTimezone.utc).isoformat().replace("+00:00", "Z")
+    ok_calls = {"n": 0}
+
+    def _fake_fetch(*, slug: str, head_sha: str, token: str):
+        if slug.endswith("/svc-ok"):
+            ok_calls["n"] += 1
+            if ok_calls["n"] == 1:
+                return ([{"id": 1, "name": "Fleet CI", "event": "push", "status": "in_progress", "conclusion": None, "updated_at": fresh_iso}], None)
+            if ok_calls["n"] == 2:
+                # Fleet CI just succeeded; GHCR workflow_run has not spawned yet -> must wait!
+                return (
+                    [
+                        {"id": 1, "name": "Fleet CI", "event": "push", "status": "completed", "conclusion": "success", "updated_at": fresh_iso},
+                        {"id": 99, "name": "go_modules Update", "event": "dynamic", "status": "completed", "conclusion": "failure", "updated_at": fresh_iso},
+                    ],
+                    None,
+                )
+            return (
+                [
+                    {"id": 1, "name": "Fleet CI", "event": "push", "status": "completed", "conclusion": "success", "updated_at": fresh_iso},
+                    {"id": 2, "name": "Build & Publish Docker Image to GHCR", "event": "workflow_run", "status": "completed", "conclusion": "success", "updated_at": fresh_iso},
+                    {"id": 99, "name": "go_modules Update", "event": "dynamic", "status": "completed", "conclusion": "failure", "updated_at": fresh_iso},
+                ],
+                None,
+            )
+        return (
+            [
+                {"id": 10, "name": "Fleet CI", "event": "push", "status": "completed", "conclusion": "success", "updated_at": fresh_iso},
+                {"id": 11, "name": "Build & Publish Docker Image to GHCR", "event": "workflow_run", "status": "completed", "conclusion": "failure", "html_url": "https://github.com/org/svc-fail/actions/runs/11", "updated_at": fresh_iso},
+            ],
+            None,
+        )
+
+    commander = mockMagicMock()
+    commander.config = None
+    commander.base_path = str(tmp_path)
+    commander.repo_remotes = {"svc-ok": "https://github.com/Bastien-Antigravity/svc-ok.git", "svc-fail": "https://github.com/Bastien-Antigravity/svc-fail.git"}
+
+    entries = [
+        {"name": "svc-ok", "path": svc_ok, "slug": "Bastien-Antigravity/svc-ok", "target_sha": "aaa111", "commit_age_sec": 10.0, "is_unpushed": False},
+        {"name": "svc-fail", "path": svc_fail, "slug": "Bastien-Antigravity/svc-fail", "target_sha": "bbb222", "commit_age_sec": 10.0, "is_unpushed": False},
+    ]
+
+    statuses, fails = resolve_fleet_ci_statuses(
+        commander=commander,
+        repo_entries=entries,
+        wait_ci=True,
+        timeout_sec=30,
+        poll_interval_sec=0,
+        fetcher=_fake_fetch,
+    )
+    assert ok_calls["n"] == 3
+    assert statuses["svc-ok"]["ok"] is True
+    assert statuses["svc-ok"]["label"] == "CI:OK GHCR:OK"
+    assert statuses["svc-fail"]["ok"] is False
+    assert statuses["svc-fail"]["label"] == "CI:OK GHCR:FAIL"
+    assert any(r[0] == "svc-fail" and "actions/runs/11" in r[2] for r in fails)

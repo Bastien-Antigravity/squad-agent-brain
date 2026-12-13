@@ -33,7 +33,7 @@ RUN --mount=type=secret,id=fleet_token \
     git init /workspace/microservice-toolbox && \
     git -C /workspace/microservice-toolbox fetch --depth 1 https://github.com/Bastien-Antigravity/microservice-toolbox.git "${MICROSERVICE_TOOLBOX_SHA}" && \
     git -C /workspace/microservice-toolbox checkout FETCH_HEAD && \
-    (cd /workspace/universal-logger && go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge) && \
+    (cd /workspace/universal-logger && go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge && cp /workspace/universal-logger/VERSION.txt /workspace/universal-logger/unilog/python/VERSION.txt && cp /workspace/libunilog.so /workspace/universal-logger/unilog/python/unilog/libunilog.so && cp /workspace/libunilog.h /workspace/universal-logger/unilog/python/unilog/libunilog.h) && \
     (cd /workspace/distributed-config && go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libdistconf.so ./cmd/libdistconf) && \
     (cd /workspace/safe-socket && go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libsafesocket.so ./cmd/libsafesocket)
 

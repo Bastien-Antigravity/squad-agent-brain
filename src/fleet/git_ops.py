@@ -17,10 +17,13 @@ KEY PARAMETERS:
 - topological_tiers: Mapping of repository name to topological tier integer.
 """
 
+from datetime import datetime as dtDateTime, timezone as dtTimezone
 from os.path import join as osPathJoin
 from pathlib import Path as pathlibPath
 from re import search as reSearch
-from typing import Any as typeAny, Dict as typeDict, Optional as typeOptional
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
+
+from src.fleet.github_ci_status import resolve_fleet_ci_statuses
 
 # -----------------------------------------------------------------------------------------------
 
@@ -85,58 +88,140 @@ def audit_worktree_safety(
 # -----------------------------------------------------------------------------------------------
 
 
-def execute_fleet_status_impl(*, commander: typeAny, topological_tiers: typeDict[str, int]) -> None:
-    """Audits git status, active branch, and working tree purity across repos in topological order."""
-    print("\n" + "=" * 90)
-    print(f"  {'Tier':<6} | {'Repository':<30} | {'Branch':<15} | {'Status':<10} | {'Clean':<6}")
-    print("=" * 90)
+def _collect_local_repo_status(
+    *,
+    commander: typeAny,
+    repo: str,
+    topological_tiers: typeDict[str, int],
+    now_epoch: float,
+) -> typeDict[str, typeAny]:
+    """Collects local branch, ahead/behind, cleanliness, and HEAD metadata for one repository."""
+    repo_path_str = osPathJoin(commander.base_path, repo)
+    repo_path = pathlibPath(repo_path_str)
+    repo_name = repo_path.name
+    tier = topological_tiers.get(repo_name, 3)
 
-    for repo in commander.repos:
-        repo_path_str = osPathJoin(commander.base_path, repo)
-        repo_path = pathlibPath(repo_path_str)
-        repo_name = repo_path.name
-        tier = topological_tiers.get(repo_name, 3)
+    if not repo_path.exists():
+        return {"tier": tier, "name": repo_name, "path": repo_path, "branch": "N/A", "status": "MISSING", "clean": False, "git_ok": False, "skip_ci": True}
+    if not (repo_path / ".git").exists():
+        return {"tier": tier, "name": repo_name, "path": repo_path, "branch": "N/A", "status": "NO GIT", "clean": False, "git_ok": False, "skip_ci": True}
 
-        if not repo_path.exists():
-            print(f"  T{tier:<5} | {repo_name:<30} | {'N/A':<15} | {'MISSING':<10} | ❌")
-            continue
+    branch, err = commander._run_command("git branch --show-current", repo_path_str)
+    if not branch or err:
+        branch, _ = commander._run_command("git rev-parse --abbrev-ref HEAD", repo_path_str)
 
-        if not (repo_path / ".git").exists():
-            print(f"  T{tier:<5} | {repo_name:<30} | {'N/A':<15} | {'NO GIT':<10} | ❌")
-            continue
+    status_out, _ = commander._run_command("git status --porcelain", repo_path_str)
+    is_clean = not bool(status_out.strip())
+    head_sha, _ = commander._run_command(["git", "rev-parse", "HEAD"], repo_path_str)
+    commit_ts_raw, _ = commander._run_command(["git", "show", "-s", "--format=%ct", "HEAD"], repo_path_str)
+    commit_age_sec = max(0.0, now_epoch - float(commit_ts_raw)) if commit_ts_raw.isdigit() else 999999.0
 
-        branch, err = commander._run_command("git branch --show-current", repo_path_str)
-        if not branch or err:
-            branch, _ = commander._run_command("git rev-parse --abbrev-ref HEAD", repo_path_str)
-
-        status_out, _ = commander._run_command("git status --porcelain", repo_path_str)
-        is_clean = not bool(status_out.strip())
-        clean_str = "✅" if is_clean else "❌"
-
-        if branch != "develop":
-            status_str = "DRIFT"
-        else:
-            ab_out, ab_err = commander._run_command(
-                ["git", "rev-list", "--left-right", "--count", f"origin/{branch}...HEAD"],
-                repo_path_str,
-            )
-            parts = ab_out.split() if not ab_err else []
-            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-                behind, ahead = int(parts[0]), int(parts[1])
-                if ahead > 0 and behind > 0:
-                    status_str = f"DIV({ahead}/{behind})"
-                elif ahead > 0:
-                    status_str = f"AHEAD({ahead})"
-                elif behind > 0:
-                    status_str = f"BEHIND({behind})"
-                else:
-                    status_str = "OK"
+    ahead = 0
+    behind = 0
+    if branch != "develop":
+        status_str = "DRIFT"
+        git_ok = False
+    else:
+        ab_out, ab_err = commander._run_command(
+            ["git", "rev-list", "--left-right", "--count", f"origin/{branch}...HEAD"],
+            repo_path_str,
+        )
+        parts = ab_out.split() if not ab_err else []
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            behind, ahead = int(parts[0]), int(parts[1])
+            if ahead > 0 and behind > 0:
+                status_str = f"DIV({ahead}/{behind})"
+            elif ahead > 0:
+                status_str = f"AHEAD({ahead})"
+            elif behind > 0:
+                status_str = f"BEHIND({behind})"
             else:
                 status_str = "OK"
+        else:
+            status_str = "OK"
+        git_ok = behind == 0
 
-        print(f"  T{tier:<5} | {repo_name:<30} | {branch:<15} | {status_str:<10} | {clean_str}")
+    return {
+        "tier": tier,
+        "name": repo_name,
+        "path": repo_path,
+        "branch": branch,
+        "status": status_str,
+        "clean": is_clean,
+        "git_ok": git_ok,
+        "target_sha": head_sha.strip(),
+        "commit_age_sec": commit_age_sec,
+        "is_unpushed": ahead > 0,
+        "skip_ci": False,
+    }
 
-    print("=" * 90 + "\n")
+
+# -----------------------------------------------------------------------------------------------
+
+
+def execute_fleet_status_impl(
+    *,
+    commander: typeAny,
+    topological_tiers: typeDict[str, int],
+    wait_ci: bool = True,
+    local_only: bool = False,
+    ci_timeout_sec: int = 900,
+) -> int:
+    """Audits git status, branch purity, and GitHub Actions CI/GHCR completion in topological order."""
+    now_epoch = dtDateTime.now(dtTimezone.utc).timestamp()
+    rows: typeList[typeDict[str, typeAny]] = [
+        _collect_local_repo_status(
+            commander=commander,
+            repo=repo,
+            topological_tiers=topological_tiers,
+            now_epoch=now_epoch,
+        )
+        for repo in commander.repos
+    ]
+
+    ci_results: typeDict[str, typeDict[str, typeAny]] = {}
+    failed_runs: typeList[tuple[str, str, str]] = []
+    if not local_only:
+        ci_candidates = [row for row in rows if not row["skip_ci"]]
+        ci_results, failed_runs = resolve_fleet_ci_statuses(
+            commander=commander,
+            repo_entries=ci_candidates,
+            wait_ci=wait_ci,
+            timeout_sec=ci_timeout_sec,
+        )
+
+    width = 114 if not local_only else 90
+    print("\n" + "=" * width)
+    if local_only:
+        print(f"  {'Tier':<6} | {'Repository':<30} | {'Branch':<15} | {'Status':<10} | {'Clean':<6}")
+    else:
+        print(f"  {'Tier':<6} | {'Repository':<30} | {'Branch':<12} | {'Git':<10} | {'Clean':<6} | {'GitHub Actions':<22}")
+    print("=" * width)
+
+    failures = 0
+    for row in rows:
+        clean_str = "✅" if row["clean"] else "❌"
+        if not row["git_ok"]:
+            failures += 1
+        if local_only:
+            print(f"  T{row['tier']:<5} | {row['name']:<30} | {row['branch']:<15} | {row['status']:<10} | {clean_str}")
+            continue
+        ci_info = ci_results.get(row["name"], {"label": "N/A", "ok": True})
+        if not ci_info.get("ok", True):
+            failures += 1
+        print(
+            f"  T{row['tier']:<5} | {row['name']:<30} | {row['branch']:<12} | "
+            f"{row['status']:<10} | {clean_str:<5} | {ci_info['label']:<22}"
+        )
+
+    print("=" * width)
+    if failed_runs:
+        print("  ❌ Failing / Incomplete GitHub Actions Workflows:")
+        for repo_name, wf_name, url in failed_runs:
+            print(f"     - [{repo_name}] {wf_name}: {url}")
+        print("=" * width)
+    print()
+    return failures
 
 
 # -----------------------------------------------------------------------------------------------

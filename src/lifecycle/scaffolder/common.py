@@ -331,7 +331,10 @@ RUN --mount=type=secret,id=fleet_token \\
     cd /workspace/universal-logger && \\
     go mod download && \\
     go mod verify && \\
-    CGO_ENABLED=1 go build -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge
+    CGO_ENABLED=1 go build -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge && \\
+    cp /workspace/universal-logger/VERSION.txt /workspace/universal-logger/unilog/python/VERSION.txt && \\
+    cp /workspace/libunilog.so /workspace/universal-logger/unilog/python/unilog/libunilog.so && \\
+    cp /workspace/libunilog.h /workspace/universal-logger/unilog/python/unilog/libunilog.h
 
 # === PYTHON RUNTIME STAGE ===
 FROM python:3.12-alpine
