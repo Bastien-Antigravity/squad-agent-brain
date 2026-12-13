@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 # coding:utf-8
+# cli:allow-print
 
 """
 ESSENTIAL PROCESS:
@@ -13,32 +14,32 @@ remain in 100% mechanical alignment without manual drift.
 
 DATA FLOW:
 1. Loads capabilities from docker-deployment/modes/local/config/native.yaml (SSoT).
-2. Parses docker-compose.yaml for port mappings and environment variable defaults.
+2. Parses docker-compose.yaml (root, docker, production) for port mappings and env defaults.
 3. Parses service-registry.json application and infrastructure service entries.
-4. Checks markdown documentation tables for port consistency.
-5. If --sync is passed, auto-heals drifted records in service-registry.json and markdown tables.
+4. Checks all YAML slices for intra-service port uniqueness and SSoT parity.
+5. If --sync is passed, auto-heals drifted records in service-registry.json.
 6. Returns status (GREEN, YELLOW, RED) and diagnostic message list.
 
 KEY PARAMETERS:
 - SSoT File: docker-deployment/modes/local/config/native.yaml
-- Manifest File: docker-deployment/docker-compose.yaml
+- Manifest Files: docker-deployment/{docker-compose.yaml,modes/{docker,production}/docker-compose.yaml}
 - Registry File: obsidian-brain/05-Fleet-Operation/00-Repo-Control/service-registry.json
 """
 
-import sys
-import json
-import re
-from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple
-import yaml
+from json import dump as jsonDump, load as jsonLoad, loads as jsonLoads
+from pathlib import Path as pathPath
+from re import findall as reFindall, search as reSearch, sub as reSub
+from sys import argv as sysArgv, exit as sysExit, path as sysPath
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Tuple as typeTuple
+from yaml import safe_load as yamlSafeLoad
 
 try:
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 except ImportError:
-    for parent in Path(__file__).resolve().parents:
+    for parent in pathPath(__file__).resolve().parents:
         toolbox_py = parent / "microservice-toolbox" / "python"
         if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
+            sysPath.insert(0, str(toolbox_py))
             break
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 
@@ -60,22 +61,22 @@ ALLOWED_PORT_ALIAS_PAIRS = {
 
 # -----------------------------------------------------------------------------------------------
 
-def parse_env_default(val: Any) -> int:
+def parse_env_default(val: typeAny) -> int:
     """Extracts numeric port default from '${VAR:DEFAULT}', '${VAR:-DEFAULT}' or raw int/str."""
     if val is None:
         return 0
     s = str(val).strip()
-    match = re.search(r"\$\{[^:]*?:-?(\d+)\}", s)
+    match = reSearch(r"\$\{[^:]*?:-?(\d+)\}", s)
     if match:
         return int(match.group(1))
-    digits = re.search(r"^\d+$", s)
+    digits = reSearch(r"^\d+$", s)
     if digits:
         return int(s)
     return 0
 
-def extract_capability_ports(cap_data: Dict[str, Any]) -> Dict[str, int]:
+def extract_capability_ports(cap_data: typeDict[str, typeAny]) -> typeDict[str, int]:
     """Extracts all declared numeric ports from a single capability block."""
-    ports: Dict[str, int] = {}
+    ports: typeDict[str, int] = {}
     for k in PORT_KEYS:
         if k in cap_data:
             p = parse_env_default(cap_data[k])
@@ -93,15 +94,15 @@ def extract_capability_ports(cap_data: Dict[str, Any]) -> Dict[str, int]:
 
     return ports
 
-def load_yaml_capabilities(yaml_path: Path) -> Dict[str, Dict[str, int]]:
+def load_yaml_capabilities(yaml_path: pathPath) -> typeDict[str, typeDict[str, int]]:
     """Loads port mappings from capabilities and top-level service blocks in a YAML file."""
     with open(yaml_path, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+        data = yamlSafeLoad(f) or {}
 
     if not isinstance(data, dict):
         return {}
 
-    result: Dict[str, Dict[str, int]] = {}
+    result: typeDict[str, typeDict[str, int]] = {}
     caps = data.get("capabilities", {})
     if isinstance(caps, dict):
         for cap_name, cap_data in caps.items():
@@ -121,9 +122,9 @@ def load_yaml_capabilities(yaml_path: Path) -> Dict[str, Dict[str, int]]:
 
     return result
 
-def check_intra_service_port_uniqueness(rel_label: str, yaml_caps: Dict[str, Dict[str, int]]) -> List[str]:
+def check_intra_service_port_uniqueness(rel_label: str, yaml_caps: typeDict[str, typeDict[str, int]]) -> typeList[str]:
     """Verifies all declared ports within each capability block are mutually distinct."""
-    violations: List[str] = []
+    violations: typeList[str] = []
     for cap_name, ports in yaml_caps.items():
         items = list(ports.items())
         for idx in range(len(items)):
@@ -137,7 +138,7 @@ def check_intra_service_port_uniqueness(rel_label: str, yaml_caps: Dict[str, Dic
                     )
     return violations
 
-def load_ssot_capabilities(workspace_root: Path) -> Dict[str, Dict[str, int]]:
+def load_ssot_capabilities(workspace_root: pathPath) -> typeDict[str, typeDict[str, int]]:
     """Loads authoritative port mappings from native.yaml."""
     native_yaml_path = workspace_root / "docker-deployment" / "modes" / "local" / "config" / "native.yaml"
     if not native_yaml_path.exists():
@@ -145,14 +146,14 @@ def load_ssot_capabilities(workspace_root: Path) -> Dict[str, Dict[str, int]]:
     return load_yaml_capabilities(native_yaml_path)
 
 def load_compose_ports(
-    workspace_root: Path,
+    workspace_root: pathPath,
     compose_rel_path: str = "docker-deployment/docker-compose.yaml",
-) -> Dict[str, List[int]]:
+) -> typeDict[str, typeList[int]]:
     """Loads port bindings and env defaults from a docker-compose.yaml file."""
     compose_path = workspace_root / compose_rel_path
     try:
         with open(compose_path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
+            data = yamlSafeLoad(f) or {}
     except FileNotFoundError:
         return {}
 
@@ -164,14 +165,14 @@ def load_compose_ports(
         ports_list = []
         for port_entry in svc_data.get("ports", []):
             # Remove IPv4 addresses to avoid matching octets like 127
-            sanitized = re.sub(r"\d+\.\d+\.\d+\.\d+", "", str(port_entry))
-            matches = re.findall(r"\b(\d{2,5})\b", sanitized)
+            sanitized = reSub(r"\d+\.\d+\.\d+\.\d+", "", str(port_entry))
+            matches = reFindall(r"\b(\d{2,5})\b", sanitized)
             for m in matches:
                 ports_list.append(int(m))
         compose_ports[svc_name] = list(set(ports_list))
     return compose_ports
 
-def load_registry_ports(vault_root: Path) -> Tuple[Path, Dict[str, Any], Dict[str, Dict[str, int]]]:
+def load_registry_ports(vault_root: pathPath) -> typeTuple[pathPath, typeDict[str, typeAny], typeDict[str, typeDict[str, int]]]:
     """Loads services from service-registry.json."""
     registry_path = vault_root / "05-Fleet-Operation" / "00-Repo-Control" / "service-registry.json"
     if not registry_path.exists():
@@ -182,7 +183,7 @@ def load_registry_ports(vault_root: Path) -> Tuple[Path, Dict[str, Any], Dict[st
             raise FileNotFoundError(f"service-registry.json not found: {registry_path}")
         
     with open(registry_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
+        data = jsonLoad(f)
         
     ports_map = {}
     services_node = data.get("services", {})
@@ -218,9 +219,9 @@ def load_registry_ports(vault_root: Path) -> Tuple[Path, Dict[str, Any], Dict[st
 
 # -----------------------------------------------------------------------------------------------
 
-def _collect_yaml_audit_targets(workspace_root: Path) -> List[Tuple[str, Path]]:
+def _collect_yaml_audit_targets(workspace_root: pathPath) -> typeList[typeTuple[str, pathPath]]:
     """Collects all YAML configuration slices to audit for drift and port collisions."""
-    targets: List[Tuple[str, Path]] = []
+    targets: typeList[typeTuple[str, pathPath]] = []
     fixed_paths = [
         "docker-deployment/modes/local/config/native.yaml",
         "docker-deployment/modes/docker/config/host-bridge.yaml",
@@ -247,9 +248,9 @@ def _collect_yaml_audit_targets(workspace_root: Path) -> List[Tuple[str, Path]]:
 def audit_ports(
     auto_sync: bool = False,
     *,
-    workspace_root: Optional[Path] = None,
-    vault_root: Optional[Path] = None,
-) -> Tuple[str, List[str]]:
+    workspace_root: typeOptional[pathPath] = None,
+    vault_root: typeOptional[pathPath] = None,
+) -> typeTuple[str, typeList[str]]:
     """
     Executes mechanical multi-layer port drift and intra-service uniqueness audit.
     Returns: (status: GREEN | YELLOW | RED, list of diagnostic messages)
@@ -265,7 +266,7 @@ def audit_ports(
     is_isolated_or_domain = False
     if inv_path.exists():
         try:
-            inv_data = json.loads(inv_path.read_text(encoding="utf-8"))
+            inv_data = jsonLoads(inv_path.read_text(encoding="utf-8"))
             is_isolated_or_domain = bool(inv_data.get("isolated_sandbox") or inv_data.get("domain_workspace"))
         except Exception:
             pass
@@ -304,6 +305,7 @@ def audit_ports(
         compose_files = {
             "docker-deployment/docker-compose.yaml": load_compose_ports(ws_root, "docker-deployment/docker-compose.yaml"),
             "docker-deployment/modes/docker/docker-compose.yaml": load_compose_ports(ws_root, "docker-deployment/modes/docker/docker-compose.yaml"),
+            "docker-deployment/modes/production/docker-compose.yaml": load_compose_ports(ws_root, "docker-deployment/modes/production/docker-compose.yaml"),
         }
         reg_path, raw_registry, registry = load_registry_ports(v_root)
     except Exception as e:
@@ -320,6 +322,7 @@ def audit_ports(
         "nats": "nats-server",
         "timescale_db": "timescale-db",
         "rag_engine": "rag-engine",
+        "squad_agent": "squad-agent",
     }
 
     registry_modified = False
@@ -418,7 +421,7 @@ def audit_ports(
     # Save registry if auto-synced
     if registry_modified and auto_sync:
         with open(reg_path, "w", encoding="utf-8") as f:
-            json.dump(raw_registry, f, indent=2)
+            jsonDump(raw_registry, f, indent=2)
             f.write("\n")
         messages.append("🛠️ Auto-healed service-registry.json with SSoT ports from native.yaml.")
 
@@ -436,7 +439,7 @@ def audit_ports(
 # -----------------------------------------------------------------------------------------------
 
 def main():
-    auto_sync = "--sync" in sys.argv or "--fix" in sys.argv
+    auto_sync = "--sync" in sysArgv or "--fix" in sysArgv
     status, messages = audit_ports(auto_sync=auto_sync)
     
     icons = {"GREEN": "✅", "YELLOW": "⚠️", "RED": "❌"}
@@ -447,8 +450,8 @@ def main():
     print("-" * 60 + "\n")
     
     if status == "RED":
-        sys.exit(1)
-    sys.exit(0)
+        sysExit(1)
+    sysExit(0)
 
 if __name__ == "__main__":
     main()

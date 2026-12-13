@@ -13,18 +13,18 @@ KEY PARAMETERS:
 None (Read-only mapping utility).
 """
 
-from sys import exit as sysExit
-from pathlib import Path
+from sys import exit as sysExit, path as sysPath
+from pathlib import Path as pathPath
 from os import walk as osWalk
 from os.path import join as osPathJoin, exists as osPathExists
-import re
+from re import MULTILINE as reMultiline, search as reSearch
 try:
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 except ImportError:
-    for parent in Path(__file__).resolve().parents:
+    for parent in pathPath(__file__).resolve().parents:
         toolbox_py = parent / "microservice-toolbox" / "python"
         if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
+            sysPath.insert(0, str(toolbox_py))
             break
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 
@@ -47,7 +47,7 @@ def extract_microservice(file_path: str) -> str:
             parts = content.split("---", 2)
             if len(parts) >= 3:
                 frontmatter = parts[1]
-                match = re.search(r'^microservice:\s*(.*)', frontmatter, re.MULTILINE)
+                match = reSearch(r'^microservice:\s*(.*)', frontmatter, reMultiline)
                 if match:
                     return match.group(1).strip().strip("'\"")
     except Exception as e:

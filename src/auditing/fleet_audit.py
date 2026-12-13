@@ -49,7 +49,11 @@ from lib.orchestration_lib import resolve_vault_and_workspace
 from src.auditing.audit_architecture import run_architecture_audit
 from src.auditing.audit_dead_code import load_fleet_code_repos, run_dead_code_audit
 from src.auditing.audit_toolbox import run_toolbox_audit
-from src.auditing.debloat_audit import get_default_baseline_path, run_debloat_audit
+from src.auditing.debloat_audit import (
+    get_default_baseline_path,
+    make_debloat_finding_key,
+    run_debloat_audit,
+)
 from src.auditing.validate_compliance import ComplianceAuditor
 
 # -----------------------------------------------------------------------------------------------
@@ -80,31 +84,56 @@ def _run_compliance_gate(
 
 def _run_debloat_gate(
     *,
-    target_path: pathPath,
+    repo_paths: typeList[pathPath],
+    workspace_root: pathPath,
     full_debloat: bool = False,
 ) -> typeDict[str, typeAny]:
-    """Runs Debloat Sentinel audit with differential baseline filtering by default."""
-    raw = run_debloat_audit(str(target_path))
-    findings = raw.get("findings", [])
+    """Runs Debloat Sentinel audit across target repositories with workspace-relative baseline filtering."""
+    findings: typeList[typeDict[str, typeAny]] = []
+    scanned_files: typeDict[str, int] = {}
+    for rp in repo_paths:
+        raw = run_debloat_audit(str(rp))
+        sf = raw.get("scanned_files", {})
+        if isinstance(sf, dict):
+            for lang, cnt in sf.items():
+                scanned_files[lang] = scanned_files.get(lang, 0) + int(cnt)
+        elif isinstance(sf, int):
+            scanned_files["total"] = scanned_files.get("total", 0) + sf
+        findings.extend(raw.get("findings", []))
 
     if not full_debloat:
         base_p = get_default_baseline_path()
-        if base_p.exists():
-            try:
-                baseline_data = jsonLoads(base_p.read_text(encoding="utf-8"))
-                known_keys = set(baseline_data.get("keys", []))
-                findings = [
-                    f for f in findings
-                    if f"{pathPath(f['file']).name}::{f['category']}::{f['title']}" not in known_keys
-                ]
-            except (OSError, ValueError):
-                findings = raw.get("findings", [])
+        try:
+            raw_baseline = base_p.read_text(encoding="utf-8")
+            baseline_data = jsonLoads(raw_baseline)
+            known_keys = set(baseline_data.get("keys", []))
+            for bf in baseline_data.get("findings", []):
+                if isinstance(bf, dict) and bf.get("file"):
+                    known_keys.add(
+                        make_debloat_finding_key(
+                            file_path=bf["file"],
+                            category=bf.get("category", ""),
+                            title=bf.get("title", ""),
+                            workspace_root=workspace_root,
+                        )
+                    )
+            findings = [
+                f for f in findings
+                if make_debloat_finding_key(
+                    file_path=f["file"],
+                    category=f["category"],
+                    title=f["title"],
+                    workspace_root=workspace_root,
+                ) not in known_keys
+            ]
+        except (OSError, ValueError):
+            findings = list(findings)
 
     errors = [f for f in findings if f.get("severity") in ("High", "Medium")]
     advisories = [f for f in findings if f.get("severity") == "Advisory"]
     return {
         "status": "pass" if len(errors) == 0 else "fail",
-        "scanned_files": raw.get("scanned_files", 0),
+        "scanned_files": scanned_files,
         "total_errors": len(errors),
         "total_advisories": len(advisories),
         "errors": errors,
@@ -140,7 +169,11 @@ def run_fleet_audit(
         include_unreachable=include_unreachable,
         diff_only=diff_only,
     )
-    debloat_res = _run_debloat_gate(target_path=debloat_target, full_debloat=full_debloat)
+    debloat_res = _run_debloat_gate(
+        repo_paths=repo_paths,
+        workspace_root=workspace_root,
+        full_debloat=full_debloat,
+    )
     architecture_res = run_architecture_audit(target=target, is_fleet=is_fleet)
     toolbox_res = run_toolbox_audit(target=target, is_fleet=is_fleet)
 

@@ -21,6 +21,7 @@ from .infra_rules import (
     audit_unit_test_isolation_impl,
 )
 from .manifest_rules import (
+    CANONICAL_GO_VERSION,
     audit_cargo_toml_impl,
     audit_cmake_lists_impl,
     audit_go_mod_impl,

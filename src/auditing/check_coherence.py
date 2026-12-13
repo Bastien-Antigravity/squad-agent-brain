@@ -17,17 +17,17 @@ KEY PARAMETERS:
 - fix: Boolean flag indicating whether to auto-repair drifted agent definitions.
 """
 
-from sys import exit as sysExit, argv as sysArgv
-from pathlib import Path
+from sys import exit as sysExit, path as sysPath
+from pathlib import Path as pathPath
 from re import sub as reSub, DOTALL as reDOTALL, IGNORECASE as reIGNORECASE
 from argparse import ArgumentParser as argparseArgumentParser
 try:
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 except ImportError:
-    for parent in Path(__file__).resolve().parents:
+    for parent in pathPath(__file__).resolve().parents:
         toolbox_py = parent / "microservice-toolbox" / "python"
         if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
+            sysPath.insert(0, str(toolbox_py))
             break
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 
@@ -38,6 +38,7 @@ from lib.orchestration_lib import setup_terminal, resolve_vault_and_workspace, g
 setup_terminal()
 VAULT_ROOT, WORKSPACE_ROOT = resolve_vault_and_workspace(__file__)
 skills_dir = VAULT_ROOT / ".agents" / "skills"
+workspace_skills_dir = WORKSPACE_ROOT / ".agents" / "skills"
 logger = get_logger("CheckCoherence")
 
 # Precedence matching mapping
@@ -94,7 +95,7 @@ def strip_sandbox_headers(content: str) -> str:
 
 # -----------------------------------------------------------------------------------------------
 
-def fix_mismatch(skill_name: str, prompt_file: Path, skill_file: Path) -> bool:
+def fix_mismatch(skill_name: str, prompt_file: pathPath, skill_file: pathPath) -> bool:
     """Auto-resolves prompt-skill mismatches using the canonical builder from convert_agents."""
     try:
         from src.fleet.convert_agents import build_skill_markdown
@@ -119,59 +120,68 @@ def run_coherence_check(should_fix: bool = False) -> bool:
     mismatches = 0
     fixed_count = 0
     
-    for skill_name, (rel_dir, filename) in ROLES.items():
-        skill_file = skills_dir / skill_name / "SKILL.md"
-        prompt_file = VAULT_ROOT / rel_dir / filename
-        
-        if not skill_file.exists():
-            logger.warning(f"❌ Missing Skill: [skills/{skill_name}/SKILL.md]")
-            if should_fix:
-                if fix_mismatch(skill_name, prompt_file, skill_file):
-                    fixed_count += 1
+    target_skill_roots = [("vault/.agents/skills", skills_dir)]
+    if workspace_skills_dir.exists():
+        if workspace_skills_dir.resolve() != skills_dir.resolve():
+            target_skill_roots.append(("workspace/.agents/skills", workspace_skills_dir))
+    elif WORKSPACE_ROOT != VAULT_ROOT:
+        logger.warning(f"⚠️  Missing workspace skills link/directory: {workspace_skills_dir}")
+        mismatches += 1
+
+    for root_label, active_skills_dir in target_skill_roots:
+        for skill_name, (rel_dir, filename) in ROLES.items():
+            skill_file = active_skills_dir / skill_name / "SKILL.md"
+            prompt_file = VAULT_ROOT / rel_dir / filename
+
+            if not skill_file.exists():
+                logger.warning(f"❌ Missing Skill: [{root_label}/{skill_name}/SKILL.md]")
+                if should_fix:
+                    if fix_mismatch(skill_name, prompt_file, skill_file):
+                        fixed_count += 1
+                    else:
+                        mismatches += 1
                 else:
                     mismatches += 1
-            else:
+                continue
+            if not prompt_file.exists():
+                logger.warning(f"❌ Missing Source: [{rel_dir}/{filename}]")
                 mismatches += 1
-            continue
-        if not prompt_file.exists():
-            logger.warning(f"❌ Missing Source: [{rel_dir}/{filename}]")
-            mismatches += 1
-            continue
-            
-        with open(skill_file, "r", encoding="utf-8") as f:
-            skill_raw = f.read()
-        with open(prompt_file, "r", encoding="utf-8") as f:
-            prompt_raw = f.read()
-            
-        skill_clean = strip_sandbox_headers(strip_frontmatter(skill_raw))
-        prompt_clean = strip_sandbox_headers(strip_frontmatter(prompt_raw))
-        
-        # Normalize line endings
-        skill_clean = skill_clean.replace("\r\n", "\n").strip()
-        prompt_clean = prompt_clean.replace("\r\n", "\n").strip()
-        
-        if skill_clean == prompt_clean:
-            logger.info(f"✅ COHERENT: {skill_name:<16} <-> {filename}")
-        else:
-            logger.warning(f"⚠️  MISMATCH: {skill_name:<16} <-> {filename}")
-            if should_fix:
-                if fix_mismatch(skill_name, prompt_file, skill_file):
-                    fixed_count += 1
+                continue
+
+            with open(skill_file, "r", encoding="utf-8") as f:
+                skill_raw = f.read()
+            with open(prompt_file, "r", encoding="utf-8") as f:
+                prompt_raw = f.read()
+
+            skill_clean = strip_sandbox_headers(strip_frontmatter(skill_raw))
+            prompt_clean = strip_sandbox_headers(strip_frontmatter(prompt_raw))
+
+            # Normalize line endings
+            skill_clean = skill_clean.replace("\r\n", "\n").strip()
+            prompt_clean = prompt_clean.replace("\r\n", "\n").strip()
+
+            if skill_clean == prompt_clean:
+                logger.info(f"✅ COHERENT: {root_label}:{skill_name:<16} <-> {filename}")
+            else:
+                logger.warning(f"⚠️  MISMATCH: {root_label}:{skill_name:<16} <-> {filename}")
+                if should_fix:
+                    if fix_mismatch(skill_name, prompt_file, skill_file):
+                        fixed_count += 1
+                    else:
+                        mismatches += 1
                 else:
                     mismatches += 1
-            else:
-                mismatches += 1
-                
-                # Show visual line diff
-                s_lines = skill_clean.splitlines()
-                p_lines = prompt_clean.splitlines()
-                min_len = min(len(s_lines), len(p_lines))
-                for idx in range(min_len):
-                    if s_lines[idx] != p_lines[idx]:
-                        logger.info(f"     └─ First difference at line {idx+1}:")
-                        logger.info(f"        Skill:  {repr(s_lines[idx])}")
-                        logger.info(f"        Prompt: {repr(p_lines[idx])}")
-                        break
+
+                    # Show visual line diff
+                    s_lines = skill_clean.splitlines()
+                    p_lines = prompt_clean.splitlines()
+                    min_len = min(len(s_lines), len(p_lines))
+                    for idx in range(min_len):
+                        if s_lines[idx] != p_lines[idx]:
+                            logger.info(f"     └─ First difference at line {idx+1}:")
+                            logger.info(f"        Skill:  {repr(s_lines[idx])}")
+                            logger.info(f"        Prompt: {repr(p_lines[idx])}")
+                            break
                     
     if mismatches == 0:
         if fixed_count > 0:

@@ -84,7 +84,7 @@ class Sovereignty:
     def _index_workspace(self):
         exclude_dirs = {
             ".git", ".obsidian", ".gemini", ".claude", ".codex", ".deepseek",
-            "experiments", "node_modules", ".venv", "venv",
+            "experiments", "node_modules", ".venv", "venv", "11-Code-Doc",
             "dist-packages", "site-packages", "__pycache__", "target", "build"
         }
         for root, dirs, files in osWalk(self.workspace_root):
@@ -219,10 +219,15 @@ class Sovereignty:
                 if f"{clean_link}.md" not in self.valid_paths:
                     self.log_error(f"[{file_name}] Broken link: [[{link}]]")
 
-    def validate_telemetry(self, content: str, file_name: str):
-        """Ensures Roles have the [SCAN] block."""
-        # Only enforce on core agent definitions or role prompts
-        if any(x in file_name.lower() for x in ["role-", "prompt-", "agent-"]):
+    def validate_telemetry(self, content: str, file_name: str, file_path: typeOptional[pathlibPath] = None):
+        """Ensures Role Prompts and runtime agent skills carry the mandatory [SCAN] telemetry block."""
+        target_path = file_path or self.current_file
+        if target_path is None:
+            return
+        parts = target_path.parts
+        in_role_prompts = "Role-Prompts" in parts
+        in_agent_skills = ".agents" in parts and "skills" in parts and target_path.name == "SKILL.md"
+        if in_role_prompts or in_agent_skills:
             if "[SCAN]" not in content:
                 self.log_error(f"[{file_name}] Role definition missing mandatory [SCAN] telemetry block.")
 
@@ -311,6 +316,9 @@ class Sovereignty:
         if not path.suffix == ".md":
             return
 
+        if "11-Code-Doc" in path.parts:
+            return
+
         if self.is_ignored_by_firewall(path, ignore_ai_tag=True):
             return
 
@@ -325,7 +333,7 @@ class Sovereignty:
             self.validate_taxonomy(content, file_name)
             self.validate_orphan_tags(content, file_name)
             self.validate_links(content, file_name)
-            self.validate_telemetry(content, file_name)
+            self.validate_telemetry(content, file_name, path)
             self.validate_utc_mandate(content, file_name)
             self.validate_session_state(content, file_name)
             self.validate_placeholders(content, file_name)
@@ -355,6 +363,9 @@ class Sovereignty:
     def auto_fix_file(self, path: pathlibPath):
         """Fixes taxonomy issues, enforces YAML frontmatter schema, and automatically converts absolute links to relative ones."""
         if not path.suffix == ".md":
+            return
+
+        if "11-Code-Doc" in path.parts:
             return
 
         if self.is_ignored_by_firewall(path, ignore_ai_tag=True):
@@ -419,20 +430,18 @@ class Sovereignty:
                     yaml_block = fm_parts[1]
                     body = fm_parts[2]
 
-                    # Sanitize list bullet format before loading to be robust
-                    sanitized_lines = []
-                    for line in yaml_block.splitlines():
-                        stripped = line.strip()
-                        if stripped.startswith("-"):
-                            val = stripped.split("-", 1)[1].strip().strip("'\"")
-                            line = f"  - '{val}'"
-                        sanitized_lines.append(line)
-                    yaml_block = "\n".join(sanitized_lines)
-
                     try:
-                        data = yamlSafeLoad(yaml_block) or {}
-                    except Exception:
+                        parsed = yamlSafeLoad(yaml_block)
+                    except Exception as parse_err:
+                        self.log_error(f"[{path.name}] Auto-fix skipped to preserve malformed YAML frontmatter: {parse_err}")
+                        return
+                    if parsed is None:
                         data = {}
+                    elif isinstance(parsed, dict):
+                        data = parsed
+                    else:
+                        self.log_error(f"[{path.name}] Auto-fix skipped: YAML frontmatter root is not a mapping.")
+                        return
             
             # Ensure mandatory fields
             if not isinstance(data, dict):

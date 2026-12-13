@@ -33,3 +33,4 @@ dist/
 *.log
 logs/
 bin/
+data/.secret_leak_cursor.json

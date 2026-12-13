@@ -160,6 +160,7 @@ class TestHardeningAudits(unittest.TestCase):
             "  timescale_db:\n    port: \"${TS_PORT:5432}\"\n"
             "  rag_engine:\n    port: ${RG_PORT:8090}\n    grpc_port: ${RG_GRPC_PORT:8091}\n    rest_port: ${RG_REST_PORT:8093}\n"
             "    mcp:\n      port: ${RG_MCP_PORT:8090}\n    dashboard:\n      port: ${DASHBOARD_PORT:8082}\n"
+            "  squad_agent:\n    port: \"${SA_PORT:8085}\"\n    grpc_port: \"${SA_GRPC_PORT:8087}\"\n"
         )
         (ws / "docker-deployment" / "modes" / "local" / "config" / "native.yaml").write_text(native_yaml, encoding="utf-8")
         (ws / "docker-deployment" / "modes" / "docker" / "config" / "host-bridge.yaml").write_text(native_yaml, encoding="utf-8")
@@ -174,6 +175,7 @@ class TestHardeningAudits(unittest.TestCase):
             "  nats-server:\n    ports: [\"127.0.0.2:4222:4222\"]\n"
             "  timescale-db:\n    ports: [\"127.0.0.2:5432:5432\"]\n"
             "  rag-engine:\n    ports: [\"127.0.0.2:8090:8090\"]\n"
+            "  squad-agent:\n    ports: [\"127.0.0.2:8085:8085\"]\n"
         )
         (ws / "docker-deployment" / "docker-compose.yaml").write_text(compose_yaml, encoding="utf-8")
         (ws / "docker-deployment" / "modes" / "docker" / "docker-compose.yaml").write_text(compose_yaml, encoding="utf-8")
@@ -191,6 +193,7 @@ class TestHardeningAudits(unittest.TestCase):
                     {"name": "tele-remote", "default_port": 1863},
                     {"name": "watchdog-agent", "default_port": 9095, "rest_port": 9095},
                     {"name": "rag-engine", "default_port": 8090, "grpc_port": 8091, "rest_port": 8093},
+                    {"name": "squad-agent", "default_port": 8085, "grpc_port": 8087},
                     {"name": "web-interface", "default_port": 5000, "grpc_port": 8001},
                 ],
             }

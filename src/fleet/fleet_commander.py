@@ -390,9 +390,32 @@ class FleetCommander:
                     )
 
         auditor = ComplianceAuditor(workspace_root=pathlibPath(self.base_path))
-        for fp in modified_paths:
+        paths_to_audit = list(modified_paths)
+        seen_audit_paths = {fp.resolve() for fp in paths_to_audit}
+
+        has_python_changes = any(
+            fp.suffix.lower() == ".py"
+            or fp.name == "pyproject.toml"
+            or (fp.name.startswith("requirements") and fp.name.endswith(".txt"))
+            for fp in modified_paths
+        )
+        if has_python_changes:
+            for manifest_name in ("requirements.txt", "pyproject.toml"):
+                candidate = repo_path / manifest_name
+                if candidate.is_file() and candidate.resolve() not in seen_audit_paths:
+                    paths_to_audit.append(candidate)
+                    seen_audit_paths.add(candidate.resolve())
+
+        has_go_changes = any(fp.suffix.lower() == ".go" or fp.name == "go.mod" for fp in modified_paths)
+        if has_go_changes:
+            candidate = repo_path / "go.mod"
+            if candidate.is_file() and candidate.resolve() not in seen_audit_paths:
+                paths_to_audit.append(candidate)
+                seen_audit_paths.add(candidate.resolve())
+
+        for fp in paths_to_audit:
             rel = str(fp.relative_to(repo_path))
-            violations = auditor.audit_file(fp)
+            violations = auditor.audit_file(fp, strict_imports=True)
             if violations:
                 for v in violations:
                     self._log(f"[{repo_name}] [{v['rule']}] {rel}:{v['line']} — {v['message']}", "error")

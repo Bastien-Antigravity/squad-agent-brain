@@ -1119,6 +1119,62 @@ def generate_safe_by_design_markdown(results: typeDict[str, typeAny]) -> str:
 # -----------------------------------------------------------------------------------------------
 
 
+def _find_workspace_root() -> pathPath:
+    """Resolves the Bastien-Antigravity workspace root dynamically without hardcoded absolute paths."""
+    resolved_here = pathPath(__file__).resolve()
+    for parent in resolved_here.parents:
+        if (parent / "AGENTS.md").is_file() and (parent / "docker-deployment").is_dir():
+            return parent
+    if len(resolved_here.parents) > 4:
+        return resolved_here.parents[4]
+    return resolved_here.parents[-1]
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def normalize_debloat_file_path(
+    *,
+    file_path: str,
+    workspace_root: typeOptional[pathPath] = None,
+) -> str:
+    """Normalizes a finding file path to a portable POSIX workspace-relative path."""
+    raw = str(file_path or "").replace("\\", "/").strip()
+    if not raw:
+        return ""
+    ws = workspace_root
+    if ws is None:
+        ws = _find_workspace_root()
+    p = pathPath(raw)
+    if p.is_absolute():
+        try:
+            return p.resolve().relative_to(ws.resolve()).as_posix()
+        except ValueError:
+            marker = f"/{ws.name}/"
+            if marker in raw:
+                return raw.split(marker, 1)[1]
+            return p.as_posix()
+    return raw.lstrip("./")
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def make_debloat_finding_key(
+    *,
+    file_path: str,
+    category: str,
+    title: str,
+    workspace_root: typeOptional[pathPath] = None,
+) -> str:
+    """Builds a collision-free workspace-relative finding key (<rel_path>::<category>::<title>)."""
+    norm_path = normalize_debloat_file_path(file_path=file_path, workspace_root=workspace_root)
+    return f"{norm_path}::{category}::{title}"
+
+
+# -----------------------------------------------------------------------------------------------
+
+
 def get_default_baseline_path() -> pathPath:
     candidates = [
         "obsidian-brain/08-Squad-Agent/data/debloat_baseline.json",
@@ -1152,12 +1208,27 @@ def main() -> None:
     if args.save_baseline:
         base_p = get_default_baseline_path() if args.save_baseline == "DEFAULT" else resolve_target_path(args.save_baseline)
         base_p.parent.mkdir(parents=True, exist_ok=True)
+        ws_root = _find_workspace_root()
+        normalized_findings = []
+        keys = []
+        for f in results.get("findings", []):
+            norm_f = dict(f)
+            norm_f["file"] = normalize_debloat_file_path(file_path=f["file"], workspace_root=ws_root)
+            normalized_findings.append(norm_f)
+            keys.append(
+                make_debloat_finding_key(
+                    file_path=norm_f["file"],
+                    category=f["category"],
+                    title=f["title"],
+                    workspace_root=ws_root,
+                )
+            )
         baseline_data = {
             "saved_at": dtDateTime.now(dtTimezone.utc).isoformat(),
-            "target": results.get("scanned_path"),
-            "findings_count": len(results.get("findings", [])),
-            "findings": results.get("findings", []),
-            "keys": [f"{pathPath(f['file']).name}::{f['category']}::{f['title']}" for f in results.get("findings", [])],
+            "target": normalize_debloat_file_path(file_path=str(results.get("scanned_path", "")), workspace_root=ws_root) or ".",
+            "findings_count": len(normalized_findings),
+            "findings": normalized_findings,
+            "keys": sorted(set(keys)),
         }
         base_p.write_text(jsonDumps(baseline_data, indent=2), encoding="utf-8")
         print(f"💾 Saved Debloat Baseline ({len(baseline_data['findings'])} findings) to: {base_p}")
@@ -1170,11 +1241,27 @@ def main() -> None:
                 print(f"⚠️ Baseline file not found: {base_p}. Run with --save-baseline first.")
         else:
             try:
+                ws_root = _find_workspace_root()
                 baseline_data = jsonLoads(base_p.read_text(encoding="utf-8"))
                 known_keys = set(baseline_data.get("keys", []))
+                for bf in baseline_data.get("findings", []):
+                    if isinstance(bf, dict) and bf.get("file"):
+                        known_keys.add(
+                            make_debloat_finding_key(
+                                file_path=bf["file"],
+                                category=bf.get("category", ""),
+                                title=bf.get("title", ""),
+                                workspace_root=ws_root,
+                            )
+                        )
                 new_findings = [
                     f for f in results.get("findings", [])
-                    if f"{pathPath(f['file']).name}::{f['category']}::{f['title']}" not in known_keys
+                    if make_debloat_finding_key(
+                        file_path=f["file"],
+                        category=f["category"],
+                        title=f["title"],
+                        workspace_root=ws_root,
+                    ) not in known_keys
                 ]
                 results["findings"] = new_findings
                 results["total_findings"] = len(new_findings)

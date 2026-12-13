@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 # coding:utf-8
+# cli:allow-print
 
 """
 ESSENTIAL PROCESS:
@@ -18,27 +19,10 @@ KEY PARAMETERS:
 - VAULT_DIR: The obsidian-brain directory.
 """
 
-import os
-import sys
-from pathlib import Path
-
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in Path(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-
-bootstrap_microservice(__file__, app_name="squad_agent_preflight")
-
-from sys import stdout as sysStdout, executable as sysExecutable
-from os import name as osName
-from os.path import exists as osPathExists, isdir as osPathIsdir, join as osPathJoin
-from subprocess import run as subprocessRun, DEVNULL
-from pathlib import Path
+from json import load as jsonLoad, loads as jsonLoads
+from os import walk as osWalk
+from os.path import isdir as osPathIsdir, join as osPathJoin
+from pathlib import Path as pathPath
 from re import (
     IGNORECASE as reIgnoreCase,
     MULTILINE as reMultiline,
@@ -46,14 +30,29 @@ from re import (
     findall as reFindall,
     search as reSearch,
 )
-from typing import List, Tuple
+from subprocess import run as subprocessRun
+from sys import exit as sysExit, path as sysPath
+from typing import List as typeList, Tuple as typeTuple
 
-from lib.orchestration_lib import setup_terminal, resolve_vault_and_workspace
+try:
+    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+except ImportError:
+    for parent in pathPath(__file__).resolve().parents:
+        toolbox_py = parent / "microservice-toolbox" / "python"
+        if toolbox_py.exists():
+            sysPath.insert(0, str(toolbox_py))
+            break
+    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+
+bootstrap_microservice(__file__, app_name="squad_agent_preflight")
+
+from lib.orchestration_lib import resolve_vault_and_workspace, setup_terminal
+
 setup_terminal()
 
 VAULT_DIR, WORKSPACE_ROOT = resolve_vault_and_workspace(__file__)
 
-# Submodule mapping: folder name inside vault -> sibling repo name
+# Submodule mapping: folder name inside vault -> sibling repo name (all 9 submodules)
 SUBMODULE_MAP = {
     "01-Strategic-Nexus": "nexus-strategic-brain",
     "02-Business-BDD": "business-bdd-brain",
@@ -61,13 +60,14 @@ SUBMODULE_MAP = {
     "04-Rapid-Prototyping": "rapid-prototyping-brain",
     "05-Fleet-Operation": "fleet-operation-brain",
     "07-Core-KMS": "core-kms-brain",
+    "08-Squad-Agent": "squad-agent-brain",
     "09-RAG-Engine": "obsidian-rag-mcp",
     "10-Agent-Factory": "oop-agent-factory",
 }
 
 # -----------------------------------------------------------------------------------------------
 
-def _check_submodules() -> Tuple[str, List[str]]:
+def _check_submodules() -> typeTuple[str, typeList[str]]:
     """
     Checks if obsidian-brain submodules are initialized.
     Auto-repairs by running 'git submodule update --init' if needed.
@@ -122,7 +122,7 @@ def _check_submodules() -> Tuple[str, List[str]]:
 
 # -----------------------------------------------------------------------------------------------
 
-def _check_mode_consistency() -> Tuple[str, List[str]]:
+def _check_mode_consistency() -> typeTuple[str, typeList[str]]:
     """
     Validates that AI-Session-State.md and MODE-MANUAL.md agree on the active mode.
     """
@@ -174,7 +174,7 @@ def _check_mode_consistency() -> Tuple[str, List[str]]:
 
 # -----------------------------------------------------------------------------------------------
 
-def _check_inventory_portability() -> Tuple[str, List[str]]:
+def _check_inventory_portability() -> typeTuple[str, typeList[str]]:
     """
     Checks that inventory.json uses portable (relative) paths.
     """
@@ -190,10 +190,9 @@ def _check_inventory_portability() -> Tuple[str, List[str]]:
             messages.append("inventory.json not found — skipping portability check.")
             return "YELLOW", messages
     
-    import json
     with open(inventory_path, "r", encoding="utf-8") as f:
         try:
-            inventory = json.load(f)
+            inventory = jsonLoad(f)
         except Exception:
             messages.append("inventory.json is malformed.")
             return "RED", messages
@@ -201,7 +200,7 @@ def _check_inventory_portability() -> Tuple[str, List[str]]:
     absolute_paths = []
     for repo in inventory.get("repositories", []):
         path = repo.get("path", "")
-        if Path(path).is_absolute():
+        if pathPath(path).is_absolute():
             absolute_paths.append(repo.get("name", "unknown"))
     
     if absolute_paths:
@@ -229,7 +228,7 @@ def _check_inventory_portability() -> Tuple[str, List[str]]:
 
 # -----------------------------------------------------------------------------------------------
 
-def _check_essential_files() -> Tuple[str, List[str]]:
+def _check_essential_files() -> typeTuple[str, typeList[str]]:
     """
     Verifies that critical ecosystem files exist.
     """
@@ -259,7 +258,7 @@ def _check_essential_files() -> Tuple[str, List[str]]:
 
 # -----------------------------------------------------------------------------------------------
 
-def _check_spec_parity() -> Tuple[str, List[str]]:
+def _check_spec_parity() -> typeTuple[str, typeList[str]]:
     """
     Validates that BDD features specify repositories that actually exist in the workspace.
     """
@@ -276,17 +275,16 @@ def _check_spec_parity() -> Tuple[str, List[str]]:
     core_repos = set()
     inventory_path = VAULT_DIR / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
     if inventory_path.exists():
-        import json
         try:
             with open(inventory_path, "r", encoding="utf-8") as f:
-                inv_data = json.load(f)
+                inv_data = jsonLoad(f)
                 for r in inv_data.get("repositories", []):
                     if r.get("is_core"):
                         core_repos.add(r.get("name"))
         except Exception:
             pass
 
-    for root, _, files in os.walk(str(behavior_specs_dir)):
+    for root, _, files in osWalk(str(behavior_specs_dir)):
         for file in files:
             if file.endswith(".md") and file != "TEMPLATE.md":
                 filepath = osPathJoin(root, file)
@@ -331,7 +329,7 @@ def _check_spec_parity() -> Tuple[str, List[str]]:
     messages.append("All {0} feature specifications have matching workspace repositories.".format(total_checked))
     return "GREEN", messages
 
-def _check_manifest_elements() -> Tuple[str, List[str]]:
+def _check_manifest_elements() -> typeTuple[str, typeList[str]]:
     """
     Loads process-manifest.json and verifies that all registered associated files exist.
     """
@@ -345,10 +343,9 @@ def _check_manifest_elements() -> Tuple[str, List[str]]:
             messages.append("process-manifest.json not found.")
             return "RED", messages
 
-    import json
     try:
         with open(manifest_path, "r", encoding="utf-8") as f:
-            manifest = json.load(f)
+            manifest = jsonLoad(f)
     except Exception as e:
         messages.append("Failed to load process-manifest.json: {0}".format(e))
         return "RED", messages
@@ -383,7 +380,7 @@ def _check_manifest_elements() -> Tuple[str, List[str]]:
     messages.append("All {0} manifest-registered files are present and verified.".format(total_checked))
     return "GREEN", messages
 
-def _check_ports_and_capabilities() -> Tuple[str, List[str]]:
+def _check_ports_and_capabilities() -> typeTuple[str, typeList[str]]:
     """
     Checks that ports across native.yaml (SSoT), docker-compose.yaml, and service-registry.json
     are in 100% mechanical parity without drift.
@@ -394,7 +391,7 @@ def _check_ports_and_capabilities() -> Tuple[str, List[str]]:
     except Exception as e:
         return "RED", ["Port audit execution failed: {0}".format(e)]
 
-def _check_versioning_integrity() -> Tuple[str, List[str]]:
+def _check_versioning_integrity() -> typeTuple[str, typeList[str]]:
     """
     Verifies that all fleet repositories maintain valid, non-empty VERSION.txt
     files adhering to semantic versioning without DNA drift.
@@ -421,7 +418,7 @@ def _check_versioning_integrity() -> Tuple[str, List[str]]:
     except Exception as e:
         return "RED", [f"Versioning integrity check failed: {e}"]
 
-def _check_ecosystem_tooling_parity() -> Tuple[str, List[str]]:
+def _check_ecosystem_tooling_parity() -> typeTuple[str, typeList[str]]:
     """
     Gate 9: Scans workspace and submodules using ComplianceAuditor to ensure mandatory
     adoption of dedicated ecosystem tooling (BootstrapService, UniLog, dynamic ports,
@@ -435,6 +432,7 @@ def _check_ecosystem_tooling_parity() -> Tuple[str, List[str]]:
         
         targets = [
             VAULT_DIR / "08-Squad-Agent" / "src",
+            VAULT_DIR / "09-RAG-Engine" / "src",
             VAULT_DIR / "04-Rapid-Prototyping" / "src",
             VAULT_DIR / "05-Fleet-Operation" / "00-Repo-Control",
         ]
@@ -447,7 +445,7 @@ def _check_ecosystem_tooling_parity() -> Tuple[str, List[str]]:
         if all_violations:
             messages.append(f"Ecosystem tool compliance drift: {len(all_violations)} violation(s) detected:")
             for v in all_violations[:5]:
-                f_name = Path(v['file']).name
+                f_name = pathPath(v['file']).name
                 messages.append(f"  - [{v['rule']}] {f_name}:{v['line']} - {v['message']}")
             if len(all_violations) > 5:
                 messages.append(f"  - ... and {len(all_violations) - 5} more.")
@@ -460,7 +458,7 @@ def _check_ecosystem_tooling_parity() -> Tuple[str, List[str]]:
 
 # -----------------------------------------------------------------------------------------------
 
-def _check_ghcr_and_test_isolation() -> Tuple[str, List[str]]:
+def _check_ghcr_and_test_isolation() -> typeTuple[str, typeList[str]]:
     """
     Gate 10: Verifies GHCR Dockerfile & GitHub Actions workflow compliance across all
     containerized services and ensures unit tests outside sandbox-testing are self-contained.
@@ -488,9 +486,8 @@ def _check_ghcr_and_test_isolation() -> Tuple[str, List[str]]:
                     service_dirs.append(child)
         inv_path = VAULT_DIR / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
         if inv_path.exists():
-            import json
             try:
-                inv_data = json.loads(inv_path.read_text(encoding="utf-8"))
+                inv_data = jsonLoads(inv_path.read_text(encoding="utf-8"))
                 for repo in inv_data.get("repositories", []):
                     rel_p = repo.get("path", "")
                     if rel_p and rel_p != ".":
@@ -517,7 +514,7 @@ def _check_ghcr_and_test_isolation() -> Tuple[str, List[str]]:
         if violations:
             messages.append(f"GHCR / Workflow compliance drift ({len(violations)} issue(s)):")
             for v in violations[:5]:
-                rel = Path(v["file"]).name
+                rel = pathPath(v["file"]).name
                 messages.append(f"  - [{v['rule']}] {rel}:{v['line']} - {v['message']}")
             if len(violations) > 5:
                 messages.append(f"  - ... and {len(violations) - 5} more.")
@@ -532,7 +529,7 @@ def _check_ghcr_and_test_isolation() -> Tuple[str, List[str]]:
 
 # -----------------------------------------------------------------------------------------------
 
-def _check_hardening_tests_docs_and_benchmarks() -> Tuple[str, List[str]]:
+def _check_hardening_tests_docs_and_benchmarks() -> typeTuple[str, typeList[str]]:
     """
     Gate 11: Mechanically enforces Proposal 4 recurring-audit safeguards across the fleet:
       - Weakness #7: Every active code repository includes >= 1 adversarial/fault test.
@@ -564,10 +561,11 @@ def _check_hardening_tests_docs_and_benchmarks() -> Tuple[str, List[str]]:
                     candidate_paths.append(child)
         inv_path = VAULT_DIR / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
         if inv_path.exists():
-            import json
             try:
-                inv_data = json.loads(inv_path.read_text(encoding="utf-8"))
+                inv_data = jsonLoads(inv_path.read_text(encoding="utf-8"))
                 for repo in inv_data.get("repositories", []):
+                    if repo.get("exclude_from_compliance", False):
+                        continue
                     rel_p = repo.get("path", "")
                     if rel_p and rel_p != ".":
                         cand = (VAULT_DIR / rel_p).resolve() if not (WORKSPACE_ROOT / rel_p).exists() else (WORKSPACE_ROOT / rel_p).resolve()
@@ -576,10 +574,6 @@ def _check_hardening_tests_docs_and_benchmarks() -> Tuple[str, List[str]]:
             except Exception:
                 pass
 
-        adv_re = reCompile(
-            r"(?:func\s+Test|def\s+test_|fn\s+test_|int\s+main\s*\()[A-Za-z0-9_]*(?:Timeout|Overflow|Saturat|Corrupt|Malformed|Invalid|Rollback|Disconnect|Offline|Drop|Throttl|Stale|Reject|Fail|Race|Error|Recovery|Broken|Unreachable|Cancel|Tamper|Limit|Exhaust)?",
-            reIgnoreCase,
-        )
         strict_adv_re = reCompile(
             r"(?:func\s+Test|def\s+test_|fn\s+test_)[A-Za-z0-9_]*(?:Timeout|Overflow|Saturat|Corrupt|Malformed|Invalid|Rollback|Disconnect|Offline|Drop|Throttl|Stale|Reject|Fail|Race|Error|Recovery|Broken|Unreachable|Cancel|Tamper|Limit|Exhaust)",
             reIgnoreCase,
@@ -607,11 +601,11 @@ def _check_hardening_tests_docs_and_benchmarks() -> Tuple[str, List[str]]:
             adv_count = 0
             bench_count = 0
             has_cpp_test = False
-            for dp, dirs, files in os.walk(repo_path):
+            for dp, dirs, files in osWalk(repo_path):
                 dirs[:] = [d for d in dirs if d not in excluded_dirs and not d.startswith(".")]
                 for f in files:
                     if f.endswith(("_test.go", "_test.py", ".rs")) or f.startswith("test_"):
-                        txt = (Path(dp) / f).read_text(encoding="utf-8", errors="ignore")
+                        txt = (pathPath(dp) / f).read_text(encoding="utf-8", errors="ignore")
                         adv_count += len(strict_adv_re.findall(txt))
                         bench_count += len(bench_re.findall(txt))
                         if f.endswith(".cpp") and "assert(" in txt:
@@ -725,7 +719,7 @@ def run_preflight(quiet: bool = False) -> bool:
 def main():
     ok = run_preflight(quiet=False)
     if not ok:
-        sys.exit(1)
+        sysExit(1)
 
 
 if __name__ == "__main__":

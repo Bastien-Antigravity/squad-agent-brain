@@ -1,4 +1,7 @@
-VERSION ?= $(shell cat VERSION.txt)
+VERSION := $(strip $(shell cat VERSION.txt))
+$(if $(VERSION),,$(error VERSION.txt is missing or empty))
+
+PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
 .PHONY: all build-lib test run clean version
 
@@ -61,10 +64,10 @@ build-lib:
 
 test:
 	@echo "Running tests for 08-Squad-Agent (version $(VERSION))..."
-	pytest tests/
+	$(PYTHON) -m pytest tests/
 
 run:
-	python3 main.py
+	$(PYTHON) main.py
 
 clean:
 	@echo "Cleaning cache and bytecode..."

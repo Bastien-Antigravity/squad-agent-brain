@@ -28,7 +28,7 @@ from contextvars import ContextVar as ctxContextVar
 from json import dumps as jsonDumps
 from os import environ as osEnviron, getenv as osGetenv, walk as osWalk
 from pathlib import Path as pathPath
-from re import findall as reFindall, search as reSearch
+from re import findall as reFindall, search as reSearch, split as reSplit
 from shlex import split as shlexSplit
 from subprocess import TimeoutExpired as subprocessTimeoutExpired, run as subprocessRun
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Set as typeSet, Tuple as typeTuple

@@ -21,6 +21,7 @@ KEY PARAMETERS:
 from atexit import register as atexitRegister
 from contextlib import contextmanager as contextlibContextmanager, suppress as contextlibSuppress
 from pathlib import Path as pathlibPath
+from threading import RLock as threadRLock
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
 
 try:
@@ -33,6 +34,7 @@ except ImportError:
     HAS_POSTGRES = False
 
 _pool_instance: typeOptional[typeAny] = None
+_pool_lock = threadRLock()
 
 # -----------------------------------------------------------------------------------------------
 
@@ -86,89 +88,104 @@ def _build_ssl_kwargs(config: typeAny, timescale_db: typeDict[str, typeAny]) -> 
 
 def get_pg_pool(*, config: typeAny, logger: typeAny) -> typeOptional[typeAny]:
     """
-    Retrieves the shared ThreadedConnectionPool instance, lazily initializing it.
+    Retrieves the shared ThreadedConnectionPool instance, lazily initializing it under _pool_lock.
     """
     global _pool_instance
     if _pool_instance is not None:
         return _pool_instance
 
-    if not HAS_POSTGRES:
-        logger.warning("SharedPool : psycopg2-binary is not installed in the active environment.")
-        return None
+    with _pool_lock:
+        if _pool_instance is not None:
+            return _pool_instance
 
-    # Retrieve database configurations via standard dynamic address accessor (zero silent fallback)
-    try:
-        db_addr = config.get_listen_addr("timescale_db")
-        host, port_str = db_addr.split(":")
-        port = int(port_str)
-    except Exception as e:
-        logger.warning(f"SharedPool : Failed to resolve capability 'timescale_db' listen address ({e}).")
-        return None
+        if not HAS_POSTGRES:
+            logger.warning("SharedPool : psycopg2-binary is not installed in the active environment.")
+            return None
 
-    raw_data = config.data if isinstance(getattr(config, "data", None), dict) else {}
-    caps = raw_data.get("capabilities", {}) if isinstance(raw_data.get("capabilities"), dict) else {}
-    local_cfg = raw_data.get("local", {}) if isinstance(raw_data.get("local"), dict) else {}
-    local_sa = local_cfg.get("squad_agent", {}) if isinstance(local_cfg.get("squad_agent"), dict) else {}
-    sa_cap = caps.get("squad_agent", {}) if isinstance(caps.get("squad_agent"), dict) else {}
-    timescale_db = caps.get("timescale_db", {}) if isinstance(caps.get("timescale_db"), dict) else {}
+        # Retrieve database configurations via standard dynamic address accessor (zero silent fallback)
+        try:
+            db_addr = config.get_listen_addr("timescale_db")
+            host, port_str = db_addr.split(":")
+            port = int(port_str)
+        except Exception as e:
+            logger.warning(f"SharedPool : Failed to resolve capability 'timescale_db' listen address ({e}).")
+            return None
 
-    user = local_sa.get("db_user") or local_sa.get("user") or sa_cap.get("db_user") or timescale_db.get("user")
-    password = local_sa.get("db_password") or local_sa.get("password") or sa_cap.get("db_password") or timescale_db.get("password")
-    if not user or not password:
-        logger.warning("SharedPool : Missing required database credentials in capability 'timescale_db'.")
-        return None
-    db_name = "obsidiandb"
+        raw_data = config.data if isinstance(getattr(config, "data", None), dict) else {}
+        caps = raw_data.get("capabilities", {}) if isinstance(raw_data.get("capabilities"), dict) else {}
+        local_cfg = raw_data.get("local", {}) if isinstance(raw_data.get("local"), dict) else {}
+        local_sa = local_cfg.get("squad_agent", {}) if isinstance(local_cfg.get("squad_agent"), dict) else {}
+        sa_cap = caps.get("squad_agent", {}) if isinstance(caps.get("squad_agent"), dict) else {}
+        rag_cap = caps.get("rag_engine", {}) if isinstance(caps.get("rag_engine"), dict) else {}
+        wd_cap = caps.get("watchdog_agent", {}) if isinstance(caps.get("watchdog_agent"), dict) else {}
+        timescale_db = caps.get("timescale_db", {}) if isinstance(caps.get("timescale_db"), dict) else {}
 
-    # Decrypt password via validated AppConfig decryptor
-    try:
-        password = config.decrypt_secret(password)
-    except Exception as e:
-        logger.warning(f"SharedPool : Decrypting password failed: {e}")
-
-    ssl_kwargs = _build_ssl_kwargs(config, timescale_db)
-    logger.info(
-        f"SharedPool : Connecting to {host}:{port} (database={db_name}, user={user}, sslmode={ssl_kwargs['sslmode']})"
-    )
-
-    # Ensure database exists dynamically (gracefully bypassed for least-privilege roles without postgres DB access)
-    try:
-        conn_postgres = pgConnect(
-            host=host,
-            port=port,
-            dbname="postgres",
-            user=user,
-            password=password,
-            connect_timeout=3,
-            **ssl_kwargs,
+        user = local_sa.get("db_user") or local_sa.get("user") or sa_cap.get("db_user") or timescale_db.get("user")
+        password = local_sa.get("db_password") or local_sa.get("password") or sa_cap.get("db_password") or timescale_db.get("password")
+        if not user or not password:
+            logger.warning("SharedPool : Missing required database credentials in capability 'timescale_db'.")
+            return None
+        db_name = (
+            local_sa.get("db_name")
+            or sa_cap.get("db_name")
+            or rag_cap.get("db_name")
+            or wd_cap.get("db_name")
+            or timescale_db.get("db_name")
         )
-        conn_postgres.autocommit = True
-        with conn_postgres.cursor() as cursor:
-            cursor.execute("SELECT 1 FROM pg_database WHERE datname = %s", (db_name,))
-            if not cursor.fetchone():
-                logger.info(f"SharedPool : Database '{db_name}' not found. Creating dynamically...")
-                cursor.execute(f"CREATE DATABASE {db_name}")
-        conn_postgres.close()
-    except Exception as e:
-        logger.warning(f"SharedPool : Database check/creation skipped: {e}")
+        if not db_name:
+            logger.warning("SharedPool : Missing required 'db_name' in squad_agent / rag_engine / timescale_db config.")
+            return None
 
-    # Initialize connection pool
-    try:
-        _pool_instance = pgThreadedConnectionPool(
-            minconn=1,
-            maxconn=10,
-            host=host,
-            port=port,
-            dbname=db_name,
-            user=user,
-            password=password,
-            connect_timeout=5,
-            **ssl_kwargs,
+        # Decrypt password via validated AppConfig decryptor
+        try:
+            password = config.decrypt_secret(password)
+        except Exception as e:
+            logger.warning(f"SharedPool : Decrypting password failed: {e}")
+
+        ssl_kwargs = _build_ssl_kwargs(config, timescale_db)
+        logger.info(
+            f"SharedPool : Connecting to {host}:{port} (database={db_name}, user={user}, sslmode={ssl_kwargs['sslmode']})"
         )
-        atexitRegister(close_pg_pool)
-        return _pool_instance
-    except Exception as e:
-        logger.error(f"SharedPool : Failed to initialize ThreadedConnectionPool: {e}")
-        return None
+
+        # Ensure database exists dynamically (gracefully bypassed for least-privilege roles without postgres DB access)
+        try:
+            conn_postgres = pgConnect(
+                host=host,
+                port=port,
+                dbname="postgres",
+                user=user,
+                password=password,
+                connect_timeout=3,
+                **ssl_kwargs,
+            )
+            conn_postgres.autocommit = True
+            with conn_postgres.cursor() as cursor:
+                cursor.execute("SELECT 1 FROM pg_database WHERE datname = %s", (db_name,))
+                if not cursor.fetchone():
+                    logger.info(f"SharedPool : Database '{db_name}' not found. Creating dynamically...")
+                    cursor.execute(f"CREATE DATABASE {db_name}")
+            conn_postgres.close()
+        except Exception as e:
+            logger.warning(f"SharedPool : Database check/creation skipped: {e}")
+
+        # Initialize connection pool
+        try:
+            _pool_instance = pgThreadedConnectionPool(
+                minconn=1,
+                maxconn=10,
+                host=host,
+                port=port,
+                dbname=db_name,
+                user=user,
+                password=password,
+                connect_timeout=5,
+                **ssl_kwargs,
+            )
+            atexitRegister(close_pg_pool)
+            return _pool_instance
+        except Exception as e:
+            logger.error(f"SharedPool : Failed to initialize ThreadedConnectionPool: {e}")
+            return None
 
 
 # -----------------------------------------------------------------------------------------------
@@ -177,13 +194,14 @@ def get_pg_pool(*, config: typeAny, logger: typeAny) -> typeOptional[typeAny]:
 def close_pg_pool() -> None:
     """Closes all active connections in the pool on shutdown."""
     global _pool_instance
-    if _pool_instance:
-        try:
-            _pool_instance.closeall()
-        except Exception:
+    with _pool_lock:
+        if _pool_instance:
+            try:
+                _pool_instance.closeall()
+            except Exception:
+                _pool_instance = None
+                return
             _pool_instance = None
-            return
-        _pool_instance = None
 
 
 # -----------------------------------------------------------------------------------------------
@@ -227,27 +245,37 @@ CREATE TABLE IF NOT EXISTS watchdog_agent.fleet_error_logs (
 CREATE TABLE IF NOT EXISTS watchdog_agent.fleet_incidents (
     incident_id         VARCHAR(128) PRIMARY KEY,
     brain_id            VARCHAR(64) NOT NULL,
-    event_hash          CHAR(64) NOT NULL DEFAULT '',
+    event_hash          TEXT UNIQUE,
     service_name        VARCHAR(64) NOT NULL,
     hostname            VARCHAR(64) NOT NULL DEFAULT '',
+    fingerprint         CHAR(64) DEFAULT '',
+    tier                SMALLINT NOT NULL DEFAULT 1,
+    status              VARCHAR(32) NOT NULL DEFAULT 'OPEN',
+    level               SMALLINT NOT NULL DEFAULT 10,
     level_str           VARCHAR(16) NOT NULL DEFAULT 'ERROR',
-    tier                SMALLINT NOT NULL,
-    status              VARCHAR(32) NOT NULL,
     filename            VARCHAR(256) DEFAULT '',
+    function_name       VARCHAR(128) DEFAULT '',
     line_number         VARCHAR(16) DEFAULT '',
-    message             TEXT NOT NULL,
+    message             TEXT NOT NULL DEFAULT '',
+    error_message       TEXT DEFAULT '',
+    stack_trace         TEXT DEFAULT '',
+    occurrence_count    INTEGER NOT NULL DEFAULT 1,
     root_cause          TEXT DEFAULT '',
     proposed_patch      TEXT DEFAULT '',
     target_relpath      VARCHAR(512) DEFAULT '',
     verification_output TEXT DEFAULT '',
     action_taken        TEXT DEFAULT '',
-    occurrence_count    INTEGER NOT NULL DEFAULT 1,
+    commit_hash         VARCHAR(64) DEFAULT '',
+    first_seen_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_fleet_incidents_brain_status
-    ON watchdog_agent.fleet_incidents (brain_id, status, updated_at DESC);"""
+    ON watchdog_agent.fleet_incidents (brain_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_fleet_incidents_status_time
+    ON watchdog_agent.fleet_incidents (status, last_seen_at DESC);"""
 
 
 @contextlibContextmanager

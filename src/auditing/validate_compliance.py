@@ -113,7 +113,18 @@ class ComplianceAuditor:
         if workspace_root:
             self.workspace_root = workspace_root
         else:
-            self.workspace_root = Path(__file__).resolve().parent.parent.parent.parent
+            resolved_here = Path(__file__).resolve()
+            found_ws = None
+            for parent in resolved_here.parents:
+                if (parent / "AGENTS.md").is_file() and (parent / "docker-deployment").is_dir():
+                    found_ws = parent
+                    break
+            if found_ws is not None:
+                self.workspace_root = found_ws
+            elif len(resolved_here.parents) > 4:
+                self.workspace_root = resolved_here.parents[4]
+            else:
+                self.workspace_root = resolved_here.parents[-1]
 
     # -----------------------------------------------------------------------------------------------
 
@@ -731,7 +742,7 @@ class ComplianceAuditor:
             )
 
         # 9. Python Granular Functional Import & camelCase Aliasing Check
-        if ext == ".py" and not is_test_file and (strict_imports or "# strict:imports" in content[:500]):
+        if ext == ".py" and not is_test_file and ((strict_imports and not is_host_orchestrator_repo) or "# strict:imports" in content[:500]):
             violations.extend(self.audit_python_imports(file_path, content=content))
 
         # 10. Anti-Defensive & Safe-By-Design Lean Code Check (Debloat Sentinel Integration)

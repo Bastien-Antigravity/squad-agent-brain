@@ -296,10 +296,8 @@ def _fallback_python_unused_imports(
     text_by_file: typeDict[str, str],
     internal_prefixes: typeTuple[str, ...],
 ) -> typeList[typeDict[str, typeAny]]:
-    """Pure-AST unused-import and F811 redefinition detector used when ruff is unavailable."""
+    """Pure-AST syntax, unused-import, and F811 redefinition detector used when ruff is unavailable."""
     findings: typeList[typeDict[str, typeAny]] = []
-    if py_file.name == "__init__.py":
-        return findings
     try:
         resolved_path = str(py_file.resolve())
         content = text_by_file.get(resolved_path)
@@ -307,7 +305,20 @@ def _fallback_python_unused_imports(
             content = py_file.read_text(encoding="utf-8", errors="ignore")
         lines = content.splitlines()
         tree = astParse(content, filename=str(py_file))
-    except (OSError, SyntaxError):
+    except SyntaxError as syn_err:
+        findings.append({
+            "language": "python",
+            "rule": "DEAD_CODE_PY_E999",
+            "severity": "ERROR",
+            "file": str(py_file.resolve()),
+            "line": syn_err.lineno or 1,
+            "message": f"SyntaxError: {syn_err.msg}",
+        })
+        return findings
+    except OSError:
+        return findings
+
+    if py_file.name == "__init__.py":
         return findings
 
     def _is_suppressed(lineno: int) -> bool:
@@ -458,7 +469,9 @@ def _audit_python_dead_code(
     advisories: typeList[typeDict[str, typeAny]] = []
 
     modified_files = _get_modified_files_in_repo(repo_path=repo_path)
+    all_py_files: typeList[pathPath] = []
     prod_py_files: typeList[pathPath] = []
+    prod_py_resolved: typeSet[pathPath] = set()
     text_by_file: typeDict[str, str] = {}
 
     for root, dirs, files in osWalk(repo_path):
@@ -471,7 +484,8 @@ def _audit_python_dead_code(
                 txt = fp.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            text_by_file[str(fp.resolve())] = txt
+            resolved_fp = fp.resolve()
+            text_by_file[str(resolved_fp)] = txt
 
             is_test = (
                 fn.startswith("test_")
@@ -482,10 +496,13 @@ def _audit_python_dead_code(
             )
             is_generated = fn.endswith("_pb2.py") or fn.endswith("_pb2_grpc.py")
             is_starter = "[STARTER TEMPLATE" in txt[:1500]
+            if not is_generated and not is_starter:
+                all_py_files.append(fp)
             if not is_test and not is_generated and not is_starter:
                 prod_py_files.append(fp)
+                prod_py_resolved.add(resolved_fp)
 
-    if not prod_py_files:
+    if not all_py_files:
         return {"errors": errors, "advisories": advisories}
 
     internal_prefixes = (
@@ -501,17 +518,21 @@ def _audit_python_dead_code(
         "unilog.",
     )
     f401_sym_re = reCompile(r"`([^`]+)` imported but unused")
+    critical_ruff_prefixes = ("E9", "F63", "F7")
+    always_error_codes = frozenset({"F821", "F811", "E999", "invalid-syntax"})
 
-    # 1. Intra-file checks (F811 always ERROR; F401/F841 ERROR on diff/modified files, ADVISORY on untouched baseline)
+    # 1. Intra-file checks:
+    #    - E9*, F63*, F7*, F821, F811: ALWAYS blocking ERRORs across all Python files (incl. __init__.py & tests).
+    #    - F401/F841: ERROR on diff/modified prod files, ADVISORY on untouched baseline prod files (skip __init__.py & tests).
     ruff_bin = find_tool_binary(binary_name="ruff")
     if ruff_bin:
         targets = [
-            str(p) for p in prod_py_files
-            if p.name != "__init__.py" and (not diff_only or p.resolve() in modified_files)
+            str(p) for p in all_py_files
+            if not diff_only or p.resolve() in modified_files
         ]
         if targets:
             res = subprocessRun(
-                [ruff_bin, "check", "--select=F401,F811,F841", "--output-format=json", "--no-cache"] + targets,
+                [ruff_bin, "check", "--select=E9,F63,F7,F821,F401,F811,F841", "--output-format=json", "--no-cache"] + targets,
                 cwd=str(repo_path),
                 capture_output=True,
                 text=True,
@@ -522,10 +543,18 @@ def _audit_python_dead_code(
                 try:
                     items = jsonLoads(raw_json)
                     for item in items:
-                        code = item.get("code")
-                        if code not in ("F401", "F811", "F841"):
+                        raw_code = item.get("code")
+                        code = "E999" if raw_code is None else str(raw_code)
+                        is_critical_bug = (
+                            code in always_error_codes
+                            or code.startswith(critical_ruff_prefixes)
+                        )
+                        if not is_critical_bug and code not in ("F401", "F841"):
                             continue
                         fpath = pathPath(item.get("filename", "")).resolve()
+                        if code in ("F401", "F841"):
+                            if fpath.name == "__init__.py" or fpath not in prod_py_resolved:
+                                continue
                         line_num = item.get("location", {}).get("row", 1)
                         src = text_by_file.get(str(fpath), "")
                         f_lines = src.splitlines()
@@ -534,7 +563,7 @@ def _audit_python_dead_code(
                         if "safe:ignore" in cur_line or "safe:ignore" in prev_line:
                             continue
 
-                        msg = item.get("message", "Unused Python symbol")
+                        msg = item.get("message", "Python static error")
                         if code == "F401":
                             ctx_window = "\n".join(f_lines[max(0, line_num - 6):min(len(f_lines), line_num + 5)])
                             if any(tok in ctx_window for tok in ("ImportError", "ModuleNotFoundError", "TYPE_CHECKING")):
@@ -553,7 +582,7 @@ def _audit_python_dead_code(
                                     continue
 
                         is_modified = fpath in modified_files
-                        is_hard_error = (code == "F811") or diff_only or is_modified
+                        is_hard_error = is_critical_bug or diff_only or is_modified
                         entry = {
                             "language": "python",
                             "rule": f"DEAD_CODE_PY_{code}",
@@ -569,7 +598,7 @@ def _audit_python_dead_code(
                 except ValueError:
                     return {"errors": errors, "advisories": advisories}
     else:
-        for pf in prod_py_files:
+        for pf in all_py_files:
             if diff_only and pf.resolve() not in modified_files:
                 continue
             fallback_hits = _fallback_python_unused_imports(
@@ -579,8 +608,13 @@ def _audit_python_dead_code(
                 internal_prefixes=internal_prefixes,
             )
             is_modified = pf.resolve() in modified_files
+            is_prod = pf.resolve() in prod_py_resolved
             for hit in fallback_hits:
-                is_hard_error = (hit.get("rule") == "DEAD_CODE_PY_F811") or diff_only or is_modified
+                rule_name = hit.get("rule", "")
+                is_critical_hit = rule_name in ("DEAD_CODE_PY_F811", "DEAD_CODE_PY_E999")
+                if not is_critical_hit and not is_prod:
+                    continue
+                is_hard_error = is_critical_hit or diff_only or is_modified
                 hit["severity"] = "ERROR" if is_hard_error else "ADVISORY"
                 if is_hard_error:
                     errors.append(hit)

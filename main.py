@@ -37,6 +37,7 @@ COMMANDS_MAP = {
     "audit-architecture": "auditing.audit_architecture",
     "audit-dead-code": "auditing.audit_dead_code",
     "audit-ports": "auditing.audit_ports",
+    "audit-secret-leakage": "auditing.audit_secret_leakage",
     "audit-toolbox": "auditing.audit_toolbox",
     "brain-health-audit": "auditing.brain_health_audit",
     "validate-compliance": "auditing.validate_compliance",

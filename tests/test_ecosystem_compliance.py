@@ -123,7 +123,7 @@ replace (
         clean_mod = self.test_dir / "go.mod"
         clean_mod.write_text("""module github.com/Bastien-Antigravity/test-service
 
-go 1.25
+go 1.25.8
 
 require (
 	github.com/Bastien-Antigravity/microservice-toolbox v0.0.1

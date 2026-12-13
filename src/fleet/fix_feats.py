@@ -14,19 +14,18 @@ KEY PARAMETERS:
 None (Auditing and fixing utility).
 """
 
-from sys import exit as sysExit
-from pathlib import Path
+from sys import path as sysPath
+from pathlib import Path as pathPath
 from os import walk as osWalk, listdir as osListdir, rename as osRename, makedirs as osMakedirs
 from os.path import join as osPathJoin, exists as osPathExists, basename as osPathBasename
-import re
-from typing import Dict, List, Optional, Any
+from typing import Dict as typeDict, List as typeList, Optional as typeOptional, Any as typeAny
 try:
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 except ImportError:
-    for parent in Path(__file__).resolve().parents:
+    for parent in pathPath(__file__).resolve().parents:
         toolbox_py = parent / "microservice-toolbox" / "python"
         if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
+            sysPath.insert(0, str(toolbox_py))
             break
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 
@@ -42,13 +41,13 @@ VAULT_ROOT, WORKSPACE_ROOT = resolve_vault_and_workspace(__file__)
 class FeatFixer:
     Name: str = "FeatFixer"
 
-    def __init__(self, *, config: Any, logger: Any):
+    def __init__(self, *, config: typeAny, logger: typeAny):
         self.config = config
         self.logger = logger
         self.vault_root: str = str(VAULT_ROOT)
         self.root_dir: str = osPathJoin(self.vault_root, "02-Business-BDD", "02-Behavior-Specs")
         self.hubs_dir: str = osPathJoin(self.vault_root, "06-Microservices")
-        self.domain_map: Dict[str, str] = {
+        self.domain_map: typeDict[str, str] = {
             "config-server": "#domain/networking",
             "data-ingestor": "#domain/analysis",
             "distributed-config": "#domain/networking",
@@ -71,7 +70,7 @@ class FeatFixer:
 
     # -----------------------------------------------------------------------------------------------
 
-    def _get_hub_link(self, *, ms: str) -> Optional[str]:
+    def _get_hub_link(self, *, ms: str) -> typeOptional[str]:
         """Try to find the hub file for a given microservice."""
         if not osPathExists(self.hubs_dir):
             return None
@@ -88,7 +87,7 @@ class FeatFixer:
         if not osPathExists(self.root_dir):
             return
 
-        root_feats: List[str] = [f for f in osListdir(self.root_dir) if f.startswith("FEAT-") and f.endswith(".md")]
+        root_feats: typeList[str] = [f for f in osListdir(self.root_dir) if f.startswith("FEAT-") and f.endswith(".md")]
         if root_feats:
             target_dir: str = osPathJoin(self.root_dir, "ontime-scheduler")
             if not osPathExists(target_dir):
@@ -109,7 +108,7 @@ class FeatFixer:
                 continue
             
             domain_tag: str = self.domain_map[ms_from_folder]
-            hub_link: Optional[str] = self._get_hub_link(ms=ms_from_folder)
+            hub_link: typeOptional[str] = self._get_hub_link(ms=ms_from_folder)
             
             for file in files:
                 if file.startswith("FEAT-") and file.endswith(".md"):
@@ -124,13 +123,13 @@ class FeatFixer:
 
     # -----------------------------------------------------------------------------------------------
 
-    def _process_single_file(self, *, file_path: str, ms_from_folder: str, domain_tag: str, hub_link: Optional[str]) -> None:
+    def _process_single_file(self, *, file_path: str, ms_from_folder: str, domain_tag: str, hub_link: typeOptional[str]) -> None:
         """Processes a single FEAT file to update frontmatter and backlinks."""
         try:
             with open(file_path, 'r', encoding='utf-8') as f:
-                lines: List[str] = f.readlines()
+                lines: typeList[str] = f.readlines()
             
-            new_lines: List[str] = []
+            new_lines: typeList[str] = []
             in_frontmatter: bool = False
             frontmatter_end: int = -1
             
@@ -159,11 +158,9 @@ class FeatFixer:
                     new_lines.append(line)
             
             # Insert domain tag if not present
-            found_tags: bool = False
             for i, line in enumerate(new_lines):
                 if line.startswith("tags:"):
                     new_lines.insert(i+1, f"- {domain_tag}\n")
-                    found_tags = True
                     break
             
             # Add backlink after frontmatter if not present

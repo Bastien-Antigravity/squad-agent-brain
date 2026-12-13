@@ -17,26 +17,62 @@ KEY PARAMETERS:
 - logger: UniLog or compatible logging handle.
 """
 
-import os
-import json
-import time
-import asyncio
-import sys
-from fastapi import FastAPI, APIRouter, Query, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from asyncio import (
+    CancelledError as asyncioCancelledError,
+    Queue as asyncioQueue,
+    TimeoutError as asyncioTimeoutError,
+    create_subprocess_exec as asyncioCreateSubprocessExec,
+    subprocess as asyncioSubprocess,
+    wait_for as asyncioWaitFor,
+)
+from inspect import isawaitable as inspectIsawaitable
+from json import dumps as jsonDumps
+from os import environ as osEnviron
+from shlex import split as shlexSplit
+from sys import executable as sysExecutable
+from time import time as timeTime
+from fastapi import (
+    APIRouter as fastapiAPIRouter,
+    FastAPI as fastapiFastAPI,
+    HTTPException as fastapiHTTPException,
+    Query as fastapiQuery,
+    Request as fastapiRequest,
+)
+from fastapi.responses import StreamingResponse as fastapiStreamingResponse
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
+
+SAFE_REST_COMMANDS = frozenset({
+    "audit-architecture",
+    "audit-dead-code",
+    "audit-ports",
+    "audit-secret-leakage",
+    "audit-toolbox",
+    "brain-health-audit",
+    "check-coherence",
+    "debloat-audit",
+    "ensure-frontmatter",
+    "eval-agent",
+    "fleet-audit",
+    "fleet-version",
+    "map-feats",
+    "mission-help",
+    "preflight-check",
+    "validate-compliance",
+})
+
+# -----------------------------------------------------------------------------------------------
 
 class SquadRESTHandler:
     """REST API Handler exposing squad controller capabilities."""
 
-    # -----------------------------------------------------------------------------
+    # -----------------------------------------------------------------------------------------------
 
     def __init__(self, controller, logger):
         self.controller = controller
         self.logger = logger
 
-    # -----------------------------------------------------------------------------
+    # -----------------------------------------------------------------------------------------------
 
     def _decrypt_config_value(self, raw_val: str) -> str:
         """Decrypts ENC(...) secrets in memory via AppConfig.decrypt_secret() without manual prefix checks."""
@@ -54,7 +90,7 @@ class SquadRESTHandler:
                 return ""
         return val
 
-    # -----------------------------------------------------------------------------
+    # -----------------------------------------------------------------------------------------------
 
     def is_github_configured(self) -> bool:
         """Verifies if a valid GitHub personal access token is configured and decryptable in memory."""
@@ -67,11 +103,11 @@ class SquadRESTHandler:
             except Exception:
                 pass
         if not raw_token:
-            raw_token = os.environ.get("GITHUB_TOKEN", "").strip()
+            raw_token = osEnviron.get("GITHUB_TOKEN", "").strip()
         token = self._decrypt_config_value(raw_token)
         return bool(token and not token.startswith("${"))
 
-    # -----------------------------------------------------------------------------
+    # -----------------------------------------------------------------------------------------------
 
     def get_github_user(self) -> str:
         """Returns the decrypted configured GitHub user handle or default organization."""
@@ -84,15 +120,15 @@ class SquadRESTHandler:
             except Exception:
                 pass
         if not raw_user:
-            raw_user = os.environ.get("GITHUB_USER", "").strip()
+            raw_user = osEnviron.get("GITHUB_USER", "").strip()
         user = self._decrypt_config_value(raw_user)
         return user or "Bastien-Antigravity"
 
-    # -----------------------------------------------------------------------------
+    # -----------------------------------------------------------------------------------------------
 
-    def register_routes(self, app: FastAPI):
+    def register_routes(self, app: fastapiFastAPI):
         """Registers the REST routes to the FastAPI application."""
-        router = APIRouter()
+        router = fastapiAPIRouter()
 
         @router.get("/api/v1/status")
         async def get_status():
@@ -102,14 +138,14 @@ class SquadRESTHandler:
                 "healthy": status_info.get("healthy", True) and gh_configured,
                 "status": status_info.get("status", "running") if gh_configured else "disabled",
                 "version": status_info["version"],
-                "timestamp": status_info.get("timestamp", int(time.time())),
+                "timestamp": status_info.get("timestamp", int(timeTime())),
                 "github_configured": gh_configured,
                 "github_user": self.get_github_user(),
                 "brain_id": status_info.get("brain_id", "obsidian-brain")
             }
 
         @router.get("/api/v1/contracts")
-        async def get_contracts(request: Request):
+        async def get_contracts(request: fastapiRequest):
             from src.rest.contracts import build_squad_agent_contracts
             return build_squad_agent_contracts(app=request.app, config=getattr(self.controller, "config", None))
 
@@ -118,7 +154,7 @@ class SquadRESTHandler:
             return {
                 "success": True,
                 "commands": self.controller.list_commands(),
-                "timestamp": int(time.time())
+                "timestamp": int(timeTime())
             }
 
         @router.get("/api/v1/squad/active-mode")
@@ -130,61 +166,81 @@ class SquadRESTHandler:
                 "mode": mode,
                 "name": mode_details[0],
                 "description": mode_details[1],
-                "timestamp": int(time.time())
+                "timestamp": int(timeTime())
             }
 
         @router.post("/api/v1/squad/active-mode")
-        async def switch_mode(request: Request):
+        async def switch_mode(request: fastapiRequest):
             if not self.is_github_configured():
-                raise HTTPException(
+                raise fastapiHTTPException(
                     status_code=403, 
                     detail="Squad Agent is disabled: GITHUB_TOKEN environment variable is not configured."
                 )
             try:
                 body = await request.json()
             except Exception:
-                raise HTTPException(status_code=400, detail="Invalid JSON body")
+                raise fastapiHTTPException(status_code=400, detail="Invalid JSON body")
             
             mode = body.get("mode")
             if not mode:
-                raise HTTPException(status_code=400, detail="Missing 'mode' parameter")
+                raise fastapiHTTPException(status_code=400, detail="Missing 'mode' parameter")
 
             success, msg = await self.controller.switch_mode(str(mode))
             return {
                 "success": success,
                 "message": msg,
-                "timestamp": int(time.time())
+                "timestamp": int(timeTime())
             }
 
         @router.get("/api/v1/squad/run/{cmd_name}")
         async def run_command_stream(cmd_name: str, args: str = ""):
             if not self.is_github_configured():
-                raise HTTPException(
+                raise fastapiHTTPException(
                     status_code=403, 
                     detail="Squad Agent is disabled: GITHUB_TOKEN environment variable is not configured."
                 )
-            # Prevent infinite loop or squad-agent recursion
-            if cmd_name == "squad-agent":
-                raise HTTPException(status_code=400, detail="Cannot recursively invoke squad-agent daemon.")
+            normalized_cmd = cmd_name.strip().lower()
+            if normalized_cmd == "squad-agent":
+                raise fastapiHTTPException(status_code=400, detail="Cannot recursively invoke squad-agent daemon.")
+            if normalized_cmd not in SAFE_REST_COMMANDS:
+                raise fastapiHTTPException(
+                    status_code=403,
+                    detail=f"Command '{cmd_name}' is not permitted over the REST runner allowlist.",
+                )
+
+            try:
+                parsed_args = shlexSplit(args) if args else []
+            except ValueError as parse_err:
+                raise fastapiHTTPException(status_code=400, detail=f"Invalid command arguments: {parse_err}")
 
             async def event_generator():
-                yield f"data: [START] Initiating execution of command: {cmd_name} {args}\n\n"
+                yield f"data: [START] Initiating execution of command: {normalized_cmd} {args}\n\n"
                 
-                cmd = [sys.executable, "main.py", cmd_name]
-                if args:
-                    # Parse args query safely split
-                    cmd.extend(args.split())
+                cmd = [sysExecutable, "main.py", normalized_cmd] + parsed_args
+                deadline = timeTime() + 120.0
 
                 try:
-                    proc = await asyncio.create_subprocess_exec(
+                    proc = await asyncioCreateSubprocessExec(
                         *cmd,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.STDOUT,
+                        stdout=asyncioSubprocess.PIPE,
+                        stderr=asyncioSubprocess.STDOUT,
                         cwd=str(self.controller.repo_root)
                     )
                     
                     while True:
-                        line = await proc.stdout.readline()
+                        remaining = deadline - timeTime()
+                        if remaining <= 0:
+                            proc.kill()
+                            await proc.wait()
+                            yield "data: [TIMEOUT] Command exceeded 120s execution limit and was terminated.\n\n"
+                            return
+                        try:
+                            line = await asyncioWaitFor(proc.stdout.readline(), timeout=remaining)
+                        except asyncioTimeoutError:
+                            proc.kill()
+                            await proc.wait()
+                            yield "data: [TIMEOUT] Command exceeded 120s execution limit and was terminated.\n\n"
+                            return
                         if not line:
                             break
                         decoded_line = line.decode("utf-8", errors="replace").strip()
@@ -198,12 +254,12 @@ class SquadRESTHandler:
                 except Exception as e:
                     yield f"data: [ERROR] Failed to run command: {e}\n\n"
 
-            return StreamingResponse(event_generator(), media_type="text/event-stream")
+            return fastapiStreamingResponse(event_generator(), media_type="text/event-stream")
 
         @router.get("/api/v1/squad/chat/stream/{session_id}")
-        async def stream_chat_messages(session_id: str, request: Request, once: bool = False, brain_id: str = ""):
+        async def stream_chat_messages(session_id: str, request: fastapiRequest, once: bool = False, brain_id: str = ""):
             async def event_generator():
-                queue = asyncio.Queue()
+                queue = asyncioQueue()
                 
                 async def msg_cb(payload):
                     if payload.get("session_id") == session_id:
@@ -213,9 +269,8 @@ class SquadRESTHandler:
                 event_bus = getattr(self.controller, "event_bus", None)
                 nats_subs = []
                 if event_bus:
-                    import inspect
                     res = event_bus.subscribe(target_topic, callback=msg_cb)
-                    if inspect.isawaitable(res):
+                    if inspectIsawaitable(res):
                         nats_subs = await res
                     else:
                         nats_subs = res
@@ -224,34 +279,33 @@ class SquadRESTHandler:
                     LocalEventBus.subscribe(target_topic, msg_cb)
                 
                 try:
-                    yield f"data: {json.dumps({'event': 'connected', 'session_id': session_id, 'brain_id': brain_id or 'obsidian-brain'})}\n\n"
+                    yield f"data: {jsonDumps({'event': 'connected', 'session_id': session_id, 'brain_id': brain_id or 'obsidian-brain'})}\n\n"
                     if once:
                         return
                     while True:
                         if await request.is_disconnected():
                             break
                         try:
-                            msg_payload = await asyncio.wait_for(queue.get(), timeout=0.1)
-                            yield f"data: {json.dumps(msg_payload)}\n\n"
-                        except asyncio.TimeoutError:
+                            msg_payload = await asyncioWaitFor(queue.get(), timeout=0.1)
+                            yield f"data: {jsonDumps(msg_payload)}\n\n"
+                        except asyncioTimeoutError:
                             if await request.is_disconnected():
                                 break
                             yield ": keep-alive\n\n"
-                except asyncio.CancelledError:
+                except asyncioCancelledError:
                     pass
                 except Exception as e:
-                    yield f"data: {json.dumps({'error': str(e)})}\n\n"
+                    yield f"data: {jsonDumps({'error': str(e)})}\n\n"
                 finally:
                     if event_bus and hasattr(event_bus, "unsubscribe"):
-                        import inspect
                         unsub_res = event_bus.unsubscribe(target_topic, msg_cb, nats_subs)
-                        if inspect.isawaitable(unsub_res):
+                        if inspectIsawaitable(unsub_res):
                             await unsub_res
                     else:
                         from src.messaging import LocalEventBus
                         LocalEventBus.unsubscribe(target_topic, msg_cb)
                         
-            return StreamingResponse(event_generator(), media_type="text/event-stream")
+            return fastapiStreamingResponse(event_generator(), media_type="text/event-stream")
 
         @router.get("/api/v1/squad/chat/{session_id}")
         async def get_chat_history(session_id: str, brain_id: str = ""):
@@ -262,20 +316,20 @@ class SquadRESTHandler:
             return {"success": True, "history": history}
 
         @router.post("/api/v1/squad/chat/{session_id}")
-        async def post_chat_message(session_id: str, request: Request):
+        async def post_chat_message(session_id: str, request: fastapiRequest):
             if not self.is_github_configured():
-                raise HTTPException(
+                raise fastapiHTTPException(
                     status_code=403, 
                     detail="Squad Agent is disabled: GITHUB_TOKEN environment variable is not configured."
                 )
             try:
                 body = await request.json()
             except Exception:
-                raise HTTPException(status_code=400, detail="Invalid JSON body")
+                raise fastapiHTTPException(status_code=400, detail="Invalid JSON body")
             
             message = body.get("message")
             if not message:
-                raise HTTPException(status_code=400, detail="Missing 'message' parameter")
+                raise fastapiHTTPException(status_code=400, detail="Missing 'message' parameter")
             
             brain_id = body.get("brain_id") or request.query_params.get("brain_id")
             task_context = body.get("task_context") if isinstance(body.get("task_context"), dict) else None
@@ -288,7 +342,7 @@ class SquadRESTHandler:
             return {"success": True, "message": "Message published successfully"}
 
         @router.get("/api/v1/squad/incidents")
-        async def list_incidents(limit: int = Query(50, ge=1, le=200)):
+        async def list_incidents(limit: int = fastapiQuery(50, ge=1, le=200)):
             incidents = self.controller.list_incidents(limit=limit)
             return {"success": True, "incidents": incidents, "count": len(incidents)}
 
@@ -296,31 +350,31 @@ class SquadRESTHandler:
         async def get_incident(incident_id: str):
             incident = self.controller.get_incident(incident_id)
             if not incident:
-                raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
+                raise fastapiHTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
             return {"success": True, "incident": incident}
 
         def require_github() -> None:
             if not self.is_github_configured():
-                raise HTTPException(
+                raise fastapiHTTPException(
                     status_code=403,
                     detail="Squad Agent is disabled: GITHUB_TOKEN environment variable is not configured.",
                 )
 
-        async def read_json_dict(request: Request, *, required: bool = False) -> dict:
+        async def read_json_dict(request: fastapiRequest, *, required: bool = False) -> dict:
             raw = await request.body()
             if not raw or not raw.strip():
                 if required:
-                    raise HTTPException(status_code=400, detail="Invalid JSON body")
+                    raise fastapiHTTPException(status_code=400, detail="Invalid JSON body")
                 return {}
             try:
                 body = await request.json()
             except ValueError as exc:
                 if required:
-                    raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+                    raise fastapiHTTPException(status_code=400, detail="Invalid JSON body") from exc
                 return {}
             if not isinstance(body, dict):
                 if required:
-                    raise HTTPException(status_code=400, detail="Invalid JSON body")
+                    raise fastapiHTTPException(status_code=400, detail="Invalid JSON body")
                 return {}
             return body
 
@@ -329,27 +383,27 @@ class SquadRESTHandler:
             require_github()
             ok, result = await self.controller.approve_incident(incident_id)
             if not ok and "not found" in str(result.get("error", "")).lower():
-                raise HTTPException(status_code=404, detail=result["error"])
+                raise fastapiHTTPException(status_code=404, detail=result["error"])
             return {"success": ok, "incident": result}
 
         @router.post("/api/v1/squad/incidents/{incident_id}/reject")
-        async def reject_incident(incident_id: str, request: Request):
+        async def reject_incident(incident_id: str, request: fastapiRequest):
             require_github()
             body = await read_json_dict(request)
             reason = str(body.get("reason") or "")
             ok, result = await self.controller.reject_incident(incident_id, reason=reason)
             if not ok and "not found" in str(result.get("error", "")).lower():
-                raise HTTPException(status_code=404, detail=result["error"])
+                raise fastapiHTTPException(status_code=404, detail=result["error"])
             return {"success": ok, "incident": result}
 
         @router.post("/api/v1/squad/incidents/{incident_id}/resolve")
-        async def resolve_incident(incident_id: str, request: Request):
+        async def resolve_incident(incident_id: str, request: fastapiRequest):
             require_github()
             body = await read_json_dict(request)
             note = str(body.get("note") or "")
             ok, result = await self.controller.resolve_incident(incident_id, note=note)
             if not ok and "not found" in str(result.get("error", "")).lower():
-                raise HTTPException(status_code=404, detail=result["error"])
+                raise fastapiHTTPException(status_code=404, detail=result["error"])
             return {"success": ok, "incident": result}
 
         @router.get("/api/v1/squad/autorepair/status")
@@ -358,31 +412,31 @@ class SquadRESTHandler:
             return {"success": True, **status}
 
         @router.post("/api/v1/squad/autorepair/toggle")
-        async def toggle_autorepair(request: Request):
+        async def toggle_autorepair(request: fastapiRequest):
             require_github()
             body = await read_json_dict(request, required=True)
             if not isinstance(body.get("enabled"), bool):
-                raise HTTPException(status_code=400, detail="Missing boolean 'enabled' parameter")
+                raise fastapiHTTPException(status_code=400, detail="Missing boolean 'enabled' parameter")
             reason = str(body.get("reason") or "")
             auto_apply = body.get("auto_apply")
             if auto_apply is not None and not isinstance(auto_apply, bool):
-                raise HTTPException(status_code=400, detail="Optional 'auto_apply' must be boolean")
+                raise fastapiHTTPException(status_code=400, detail="Optional 'auto_apply' must be boolean")
             status = self.controller.set_autorepair_enabled(body["enabled"], reason=reason, auto_apply=auto_apply)
             if "error" in status:
-                raise HTTPException(status_code=503, detail=status["error"])
+                raise fastapiHTTPException(status_code=503, detail=status["error"])
             return {"success": True, **status}
 
         @router.post("/api/v1/squad/autorepair/unfreeze")
-        async def unfreeze_autorepair_service(request: Request):
+        async def unfreeze_autorepair_service(request: fastapiRequest):
             require_github()
             body = await read_json_dict(request, required=True)
             svc = str(body.get("service_name") or "").strip()
             if not svc:
-                raise HTTPException(status_code=400, detail="Missing 'service_name' parameter")
+                raise fastapiHTTPException(status_code=400, detail="Missing 'service_name' parameter")
             brain_id = body.get("brain_id")
             res = self.controller.unfreeze_autorepair_service(svc, brain_id=brain_id)
             if "error" in res:
-                raise HTTPException(status_code=503, detail=res["error"])
+                raise fastapiHTTPException(status_code=503, detail=res["error"])
             return {"success": True, **res}
 
         app.include_router(router)

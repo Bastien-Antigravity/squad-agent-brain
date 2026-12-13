@@ -5,52 +5,55 @@
 ESSENTIAL PROCESS:
 Mission Sign-off Ritual and Governance Gate for Bastien-Antigravity.
 Finalizes active AI sessions by verifying Git branch status, dirty working trees,
-uncommitted files, and knowledge base documentation sovereignty before conclusion.
+uncommitted files, and knowledge base documentation sovereignty before delegating
+all commit/push synchronization strictly to FleetCommander (zero raw git push).
 
 DATA FLOW:
 1. Identifies active mode and fleet repositories.
 2. Inspects git status and uncommitted changes across repositories.
 3. Validates frontmatter and documentation tags via Sovereignty engine.
-4. Prompts interactive confirmation for task completion and git state.
+4. Delegates topological commit/lockfile/push synchronization to FleetCommander.
 
 KEY PARAMETERS:
 - workspace_root: Parent workspace containing the microservice repositories.
 - vault_root: obsidian-brain repository root.
 """
 
-import sys
-from pathlib import Path
-from datetime import datetime, timedelta, timezone
+from argparse import ArgumentParser as argArgumentParser
+from datetime import datetime as dtDateTime, timedelta as dtTimedelta, timezone as dtTimezone
+from pathlib import Path as pathPath
 from subprocess import run as subprocessRun
-import json
+from sys import exit as sysExit, path as sysPath
 
 try:
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 except ImportError:
-    for parent in Path(__file__).resolve().parents:
+    for parent in pathPath(__file__).resolve().parents:
         toolbox_py = parent / "microservice-toolbox" / "python"
         if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
+            sysPath.insert(0, str(toolbox_py))
             break
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 
 bootstrap_microservice(__file__, app_name="squad_agent_close_mission")
 
 from lib.orchestration_lib import (
-    setup_terminal,
     get_active_mode,
     get_fleet_repositories,
-    resolve_vault_and_workspace,
     get_logger,
+    resolve_vault_and_workspace,
+    setup_terminal,
 )
 from lib.sovereignty import Sovereignty
+from src.fleet.fleet_commander import FleetCommander
 
 logger = get_logger("CloseMission")
 setup_terminal()
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
-def get_current_branch(repo_path: Path) -> str:
+
+def get_current_branch(repo_path: pathPath) -> str:
     try:
         result = subprocessRun(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
@@ -69,6 +72,11 @@ def confirm_step(prompt: str) -> bool:
 # -----------------------------------------------------------------------------
 
 def main():
+    parser = argArgumentParser(description="Mission Sign-off Ritual and FleetCommander Governance Gate")
+    parser.add_argument("--dry-run", action="store_true", help="Run FleetCommander sync in dry-run mode without mutating git history")
+    parser.add_argument("--no-push", action="store_true", help="Complete sovereignty gate without triggering FleetCommander push")
+    args = parser.parse_args()
+
     logger.info("═"*60)
     logger.info("🎭 BASTIEN-ANTIGRAVITY: MISSION SIGN-OFF RITUAL")
     logger.info("═"*60)
@@ -135,14 +143,14 @@ def main():
                         if full_path.exists() and not engine.is_ignored_by_firewall(full_path):
                             repo_hot_files.append(full_path)
         except Exception:
-            hot_threshold = datetime.now(timezone.utc) - timedelta(hours=2)
+            hot_threshold = dtDateTime.now(dtTimezone.utc) - dtTimedelta(hours=2)
             for path in repo_path.rglob("*.md"):
                 if any(x in path.parts for x in EXCLUSIONS):
                     continue
                 if engine.is_ignored_by_firewall(path):
                     continue
                 try:
-                    mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+                    mtime = dtDateTime.fromtimestamp(path.stat().st_mtime, tz=dtTimezone.utc)
                     if mtime > hot_threshold:
                         is_dirty = True
                         repo_hot_files.append(path)
@@ -183,56 +191,43 @@ def main():
     if report["file_errors"] or report["file_warnings"]:
         logger.warning("📂 DETAILED AUDIT REPORT:")
         for file_path, errors in report["file_errors"].items():
-            logger.error(f"  ❌ {Path(file_path).name}")
+            logger.error(f"  ❌ {pathPath(file_path).name}")
             for err in errors:
                 logger.error(f"     - {err}")
         for file_path, warnings in report["file_warnings"].items():
-            logger.warning(f"  ⚠️  {Path(file_path).name}")
+            logger.warning(f"  ⚠️  {pathPath(file_path).name}")
             for warn in warnings:
                 logger.warning(f"     - {warn}")
 
     if report["success"] and state_ok:
         logger.info("✨ VERDICT: MISSION ACCOMPLISHED")
-        mission_id = datetime.now(timezone.utc).strftime("M-%Y%m%d-%H%M")
+        mission_id = dtDateTime.now(dtTimezone.utc).strftime("M-%Y%m%d-%H%M")
         logger.info("📜 SESSION SIGN-OFF SEAL:")
         logger.info("   " + "─"*40)
         logger.info(f"   Mission-ID : {mission_id}")
         logger.info(f"   Status     : SEALED-AND-SYNCED")
         logger.info(f"   Taxonomy   : Trinity-Compliant")
         logger.info("   " + "─"*40)
-        
-        # 5. GIT RITUAL (STRICTLY ON DEVELOP)
-        logger.info("🚀 Initiating Fleet Synchronization Ritual...")
-        for repo in dirty_repos:
-            repo_name = repo["name"]
-            repo_path = repo["path"]
-            branch = get_current_branch(repo_path)
-            
-            if branch in ["main", "master"]:
-                logger.error(f"   🛑 PROHIBITED: Automatic ritual is FORBIDDEN on the '{branch}' branch.")
-                continue
-            elif branch != "develop" and not branch.startswith("feature/"):
-                logger.warning(f"   ⚠️  SKIPPED: Ritual only allowed on 'develop' or 'feature/*' branches. Current branch is '{branch}'.")
-                continue
 
-            try:
-                logger.info(f"   📦 Preparing updates for '{repo_name}' on '{branch}'...")
-                subprocessRun(["git", "add", "."], cwd=repo_path, check=True)
-                
-                if confirm_step(f"Commit changes to '{repo_name}'?"):
-                    commit_msg = f"chore: mission sign-off {mission_id}"
-                    subprocessRun(["git", "commit", "-m", commit_msg], cwd=repo_path, check=True)
-                    logger.info("   ✅ Changes committed.")
-                    
-                    if confirm_step(f"Push changes for '{repo_name}' to origin {branch}?"):
-                        subprocessRun(["git", "push", "origin", branch], cwd=repo_path, check=True)
-                        logger.info("   ✅ Pushed successfully.")
-                    else:
-                        logger.info("   ➡️  Push skipped.")
-                else:
-                    logger.info("   ➡️  Commit skipped.")
-            except Exception as e:
-                logger.warning(f"   ⚠️  Sync failed for '{repo_name}': {e}")
+        if args.no_push:
+            logger.info("➡️  Skipping FleetCommander synchronization (--no-push).")
+        else:
+            # 5. TOPOLOGICAL GIT RITUAL VIA FLEETCOMMANDER (Zero raw git push)
+            logger.info("🚀 Delegating Fleet Synchronization Ritual to FleetCommander (topological Tier 0 -> Tier 4)...")
+            commit_msg = f"chore: mission sign-off {mission_id}"
+            if args.dry_run or confirm_step(f"Run FleetCommander topological push across {len(dirty_repos)} dirty repo(s) with message '{commit_msg}'?"):
+                commander = FleetCommander(
+                    str(workspace_root),
+                    dry_run=args.dry_run,
+                    is_fleet=True,
+                    commit_msg=commit_msg,
+                )
+                failures = commander.execute_fleet_push()
+                if failures > 0:
+                    logger.error(f"   ❌ FleetCommander reported {failures} failed repository push(es).")
+                    sysExit(1)
+            else:
+                logger.info("   ➡️  FleetCommander push skipped.")
     else:
         logger.error("🛑 VERDICT: MISSION BLOCKED")
         for err in engine.errors:
@@ -245,7 +240,7 @@ def main():
             
     logger.info("═"*60)
     if not (report["success"] and state_ok):
-        sys.exit(1)
+        sysExit(1)
 
 if __name__ == "__main__":
     main()

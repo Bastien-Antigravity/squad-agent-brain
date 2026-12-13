@@ -1,50 +1,53 @@
 #!/usr/bin/env python
 # coding:utf-8
+# cli:allow-print
 
 """
 ESSENTIAL PROCESS:
 Audits the Obsidian vault for structural integrity, YAML compliance, and link health.
+Strictly read-only by default; only mutates frontmatter when --fix is explicitly passed.
 
 DATA FLOW:
-1. Scans all .md files in the vault.
+1. Scans all non-mirror .md files in the vault (excluding auto-generated 11-Code-Doc).
 2. Parses frontmatter and extracts internal [[Links]].
-3. Identifies orphans (files with no incoming links) and broken links.
-4. Generates a "Coherence Report".
+3. Identifies taxonomy, frontmatter, telemetry, and link issues.
+4. Optionally applies safe non-destructive fixes when --fix is explicitly supplied.
+5. Emits a structured report (text or JSON) and exits non-zero when errors remain.
 
 KEY PARAMETERS:
 - VAULT_ROOT: The target directory for auditing.
 - IGNORE_DIRS: Folders to skip during the scan.
 """
 
-import os
-import sys
-from pathlib import Path
+from argparse import ArgumentParser as argArgumentParser
+from json import dumps as jsonDumps
+from os import walk as osWalk
+from pathlib import Path as pathPath
+from sys import exit as sysExit, path as sysPath, stdout as sysStdout
+from typing import List as typeList
 
 try:
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 except ImportError:
-    for parent in Path(__file__).resolve().parents:
+    for parent in pathPath(__file__).resolve().parents:
         toolbox_py = parent / "microservice-toolbox" / "python"
         if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
+            sysPath.insert(0, str(toolbox_py))
             break
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 
 bootstrap_microservice(__file__, app_name="squad_agent_brain_health")
 
-from sys import exit as sysExit, stdout as sysStdout
-from os import walk as osWalk
-from typing import List
+from lib.orchestration_lib import get_logger, resolve_vault_and_workspace
 from lib.sovereignty import Sovereignty
+from src.interfaces import Auditor
 
 # Standardize terminal output encoding for Windows
-if sysStdout.encoding != 'utf-8':
+if sysStdout.encoding != "utf-8":
     try:
-        sysStdout.reconfigure(encoding='utf-8')
+        sysStdout.reconfigure(encoding="utf-8")
     except (AttributeError, Exception):
         pass
-
-from lib.orchestration_lib import resolve_vault_and_workspace, get_logger
 
 VAULT_ROOT, WORKSPACE_ROOT = resolve_vault_and_workspace(__file__)
 logger = get_logger("BrainSentinel")
@@ -52,20 +55,21 @@ logger = get_logger("BrainSentinel")
 IGNORE_DIRS = {
     ".git", ".obsidian", ".gemini", ".claude", ".codex", ".mistral", ".deepseek", ".venv", "venv", "node_modules",
     "experiments", "deployments", "plans", "Templates", "04-Templates",
-    "09-RAG-Engine"
+    "09-RAG-Engine", "11-Code-Doc"
 }
 
 # -----------------------------------------------------------------------------------------------
 
-from src.interfaces import Auditor
 
 class BrainSentinel(Auditor):
     Name = "BrainSentinel"
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: pathPath) -> None:
         self.root = root
-        self.files: List[Path] = []
+        self.files: typeList[pathPath] = []
         taxonomy_path = root / "07-Core-KMS" / "tag_taxonomy.md"
+        if not taxonomy_path.exists():
+            taxonomy_path = VAULT_ROOT / "07-Core-KMS" / "tag_taxonomy.md"
         self.engine = Sovereignty(taxonomy_path, WORKSPACE_ROOT)
 
     # -----------------------------------------------------------------------------------------------
@@ -77,11 +81,8 @@ class BrainSentinel(Auditor):
         for root, dirs, files in osWalk(self.root):
             dirs[:] = [d for d in dirs if not d.startswith(".") and d not in IGNORE_DIRS]
             for file in files:
-                path = Path(root) / file
-                rel_path = path.relative_to(self.root).as_posix()
-                
                 if file.endswith(".md"):
-                    self.files.append(path)
+                    self.files.append(pathPath(root) / file)
 
     # -----------------------------------------------------------------------------------------------
 
@@ -150,9 +151,10 @@ class BrainSentinel(Auditor):
 # -----------------------------------------------------------------------------------------------
 
 def main():
-    import argparse
-    parser = argparse.ArgumentParser(description="Bastien Brain Sentinel: Health Audit")
+    parser = argArgumentParser(description="Bastien Brain Sentinel: Health Audit (read-only by default)")
     parser.add_argument("--path", type=str, help="Subdirectory to audit (relative to VAULT_ROOT)")
+    parser.add_argument("--fix", action="store_true", help="Explicitly apply non-destructive frontmatter/link auto-fixes")
+    parser.add_argument("--json", action="store_true", help="Output audit report as machine-readable JSON")
     args = parser.parse_args()
 
     target_root = VAULT_ROOT
@@ -161,9 +163,22 @@ def main():
 
     sentinel = BrainSentinel(target_root)
     sentinel.scan()
-    sentinel.auto_fix()
-    sentinel.audit()
-    sentinel.report()
+    if args.fix:
+        sentinel.auto_fix()
+    success = sentinel.audit()
+    if args.json:
+        rep = sentinel.engine.get_report()
+        print(jsonDumps({
+            "files_scanned": len(sentinel.files),
+            "total_errors": len(rep["errors"]),
+            "total_warnings": len(rep["warnings"]),
+            "success": success,
+            "errors": rep["errors"],
+            "warnings": rep["warnings"],
+        }, indent=2))
+    else:
+        sentinel.report()
+    sysExit(0 if success else 1)
 
 
 if __name__ == "__main__":

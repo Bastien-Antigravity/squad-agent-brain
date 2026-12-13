@@ -25,7 +25,6 @@ KEY PARAMETERS:
 """
 
 import argparse
-import os
 import re
 import subprocess
 import sys
@@ -148,7 +147,9 @@ def inspect_repo_version(repo_dir: Path) -> Dict[str, Optional[str]]:
                 result["status"] = "INVALID_SEMVER"
 
         if result["dna_version"] and result["version_txt"]:
-            if result["dna_version"] != result["version_txt"]:
+            dna_val = result["dna_version"]
+            is_version_txt_delegated = ("VERSION.txt" in dna_val) or ("GetVersion()" in dna_val) or ("get_version()" in dna_val)
+            if not is_version_txt_delegated and dna_val != result["version_txt"]:
                 result["status"] = "DNA_DRIFT"
 
     if (

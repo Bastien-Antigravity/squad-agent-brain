@@ -299,7 +299,7 @@ type StatusPayload struct {{
 
     go_mod = f"""module github.com/Bastien-Antigravity/{name}
 
-go 1.25
+go 1.25.8
 
 require (
 	github.com/Bastien-Antigravity/distributed-config v0.0.1

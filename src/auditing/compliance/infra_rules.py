@@ -348,9 +348,9 @@ _TOOLBOX_BYPASS_EXEMPT_PARTS = frozenset({
     "archive",
 })
 
-_NATS_RAW_RE = reCompile(r"\b(?:nats\.Connect|nats\.connect|async_nats::connect)\s*\(")
+_NATS_RAW_RE = reCompile(r"\b(?:nats\.Connect|nats\.connect|natsConnect|async_nats::connect)\s*\(")
 _SPEC_WIRE_RAW_RE = reCompile(r"""['"][^'"]*(?:/api/v1/register|/api/v1/telemetry/wiretap)[^'"]*['"]""")
-_SIGNAL_RAW_RE = reCompile(r"\b(?:signal\.Notify|signal\.signal)\s*\(")
+_SIGNAL_RAW_RE = reCompile(r"\b(?:signal\.Notify|signal\.signal|signalSignal)\s*\(")
 
 
 def _python_docstring_lines(content: str, file_path: pathPath) -> typeSet[int]:

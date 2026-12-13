@@ -22,6 +22,8 @@ from pathlib import Path as pathlibPath
 from re import findall as reFindall, match as reMatch, sub as reSub
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Tuple as typeTuple
 
+from src.auditing.compliance.manifest_rules import CANONICAL_GO_VERSION, fix_go_mod_impl
+
 # -----------------------------------------------------------------------------------------------
 
 
@@ -78,6 +80,7 @@ def sync_repo_go_manifests(
 
     go_env = dict(osEnviron)
     go_env["GOWORK"] = "off"
+    go_env["GOTOOLCHAIN"] = "local"
     go_env.setdefault("GOPRIVATE", "github.com/Bastien-Antigravity/*")
 
     for go_mod in go_mods:
@@ -87,6 +90,26 @@ def sync_repo_go_manifests(
         except OSError as e:
             commander._log(f"[{repo_name}] Failed to read {go_mod}: {e}", "error")
             return False
+
+        go_ver_drift = ""
+        for raw_line in content.splitlines():
+            ver_m = reMatch(r"^\s*go\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)\s*$", raw_line)
+            if ver_m and ver_m.group(1) != CANONICAL_GO_VERSION:
+                go_ver_drift = ver_m.group(1)
+                break
+        if go_ver_drift:
+            if commander.dry_run:
+                commander._step(
+                    repo_name,
+                    f"[DRY RUN] Would align {mod_dir.name}/go.mod Go version: {go_ver_drift} -> {CANONICAL_GO_VERSION}",
+                )
+            else:
+                commander._step(
+                    repo_name,
+                    f"Aligning {mod_dir.name}/go.mod Go version: {go_ver_drift} -> {CANONICAL_GO_VERSION}",
+                )
+                fix_go_mod_impl(go_mod)
+                content = go_mod.read_text(encoding="utf-8")
 
         stale_deps: typeList[typeTuple[str, str, str]] = []
         pending_unpushed_deps: typeList[str] = []
@@ -149,10 +172,11 @@ def sync_repo_go_manifests(
             bumped = True
 
         if bumped and not commander.dry_run:
-            _, tidy_err = commander._run_command(["go", "mod", "tidy"], str(mod_dir), env=go_env)
+            _, tidy_err = commander._run_command(["go", "mod", "tidy", f"-go={CANONICAL_GO_VERSION}"], str(mod_dir), env=go_env)
             if tidy_err:
                 commander._log(f"[{repo_name}] go mod tidy failed in {mod_dir}: {tidy_err}", "error")
                 return False
+            fix_go_mod_impl(go_mod)
 
         if commander.dry_run and (stale_deps or pending_unpushed_deps):
             commander._step(

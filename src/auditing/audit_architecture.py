@@ -387,7 +387,9 @@ def audit_config_slice_and_secret_parity(*, workspace_root: pathPath) -> typeLis
     native_caps = _load_yaml_caps(yaml_path=deploy_dir / "modes" / "local" / "config" / "native.yaml")
     bridge_caps = _load_yaml_caps(yaml_path=deploy_dir / "modes" / "docker" / "config" / "host-bridge.yaml")
     slices_dir = deploy_dir / "modes" / "docker" / "config" / "services"
+    prod_slices_dir = deploy_dir / "modes" / "production" / "config" / "services"
     broadcast_caps = _load_yaml_caps(yaml_path=slices_dir / "config-server.yaml")
+    prod_broadcast_caps = _load_yaml_caps(yaml_path=prod_slices_dir / "config-server.yaml")
 
     cap_call_re = reCompile(
         r"""(?:GetListenAddr|GetGRPCListenAddr|GetRESTAddr|GetCapability|get_listen_addr|get_grpc_listen_addr|get_rest_addr|get_capability)\s*\(\s*["']([a-z][a-z0-9_]+)["']"""
@@ -400,6 +402,9 @@ def audit_config_slice_and_secret_parity(*, workspace_root: pathPath) -> typeLis
         slice_path = slices_dir / slice_file
         slice_caps = _load_yaml_caps(yaml_path=slice_path)
         docker_effective_caps = slice_caps | broadcast_caps
+        prod_slice_path = prod_slices_dir / slice_file
+        prod_slice_caps = _load_yaml_caps(yaml_path=prod_slice_path) if prod_slice_path.is_file() else set()
+        prod_effective_caps = (prod_slice_caps | prod_broadcast_caps) if prod_slice_path.is_file() else set()
 
         for root, dirs, files in osWalk(repo_path):
             dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS and d not in ("tests", "test", "examples") and not d.startswith(".")]
@@ -438,6 +443,15 @@ def audit_config_slice_and_secret_parity(*, workspace_root: pathPath) -> typeLis
                             "file": str(fp),
                             "line": line_num,
                             "message": f"Code queries capability '{cap}' which is absent from both {slice_file} and config-server.yaml broadcast.",
+                        })
+                    if prod_effective_caps and cap not in prod_effective_caps:
+                        violations.append({
+                            "rule": "CONFIG_CAPABILITY_MISSING_PRODUCTION",
+                            "severity": "ERROR",
+                            "repo": repo_name,
+                            "file": str(fp),
+                            "line": line_num,
+                            "message": f"Code queries capability '{cap}' which is absent from production {slice_file} and config-server.yaml broadcast.",
                         })
                     if bridge_caps and cap not in bridge_caps and cap not in ("file_system", "fleet_operation"):
                         violations.append({
@@ -495,28 +509,41 @@ def audit_config_slice_and_secret_parity(*, workspace_root: pathPath) -> typeLis
                             "message": f"Container 'web-interface' must NOT mount global or cross-service RSA private key '{vol_str}'.",
                         })
 
-    # Verify config-server.yaml broadcast capabilities never expose cross-service secrets or ENC(...) blobs
-    cs_slice_path = slices_dir / "config-server.yaml"
-    if cs_slice_path.exists():
-        try:
-            cs_doc = yamlSafeLoad(cs_slice_path.read_text(encoding="utf-8")) or {}
-        except Exception:
-            cs_doc = {}
-        cs_caps = cs_doc.get("capabilities", {}) or {}
-        forbidden_secret_keys = frozenset({"token", "password", "chat_id", "allowed_users"})
-        for cap_name, cap_val in cs_caps.items():
-            if not isinstance(cap_val, dict):
-                continue
-            for k, v in cap_val.items():
-                if k in forbidden_secret_keys or "ENC(" in str(v):
-                    violations.append({
-                        "rule": "BROADCAST_SECRET_LEAK",
-                        "severity": "ERROR",
-                        "repo": "docker-deployment",
-                        "file": str(cs_slice_path),
-                        "line": 1,
-                        "message": f"config-server.yaml capabilities.{cap_name}.{k} must not broadcast secret values.",
-                    })
+    # Verify config-server.yaml broadcast capabilities (docker & production) never expose cross-service secrets
+    for cs_slice_path in (slices_dir / "config-server.yaml", prod_slices_dir / "config-server.yaml"):
+        if cs_slice_path.exists():
+            try:
+                cs_doc = yamlSafeLoad(cs_slice_path.read_text(encoding="utf-8")) or {}
+            except Exception:
+                cs_doc = {}
+            cs_caps = cs_doc.get("capabilities", {}) or {}
+            forbidden_secret_keys = frozenset({"token", "password", "chat_id", "allowed_users"})
+            for cap_name, cap_val in cs_caps.items():
+                if not isinstance(cap_val, dict):
+                    continue
+                for k, v in cap_val.items():
+                    if k in forbidden_secret_keys or "ENC(" in str(v):
+                        violations.append({
+                            "rule": "BROADCAST_SECRET_LEAK",
+                            "severity": "ERROR",
+                            "repo": "docker-deployment",
+                            "file": str(cs_slice_path),
+                            "line": 1,
+                            "message": f"config-server.yaml capabilities.{cap_name}.{k} must not broadcast secret values.",
+                        })
+
+    # Verify zero unencrypted secrets exist in committed docker-deployment YAML config slices
+    from src.auditing.audit_secret_leakage import SecretLeakAuditor
+    sec_auditor = SecretLeakAuditor(workspace_root=workspace_root)
+    for sec_v in sec_auditor.audit_config_files(include_runtime_store=False):
+        violations.append({
+            "rule": sec_v.get("rule", "UNENCRYPTED_CONFIG_SECRET"),
+            "severity": "ERROR",
+            "repo": "docker-deployment",
+            "file": sec_v.get("file", str(deploy_dir)),
+            "line": int(sec_v.get("line", 1)),
+            "message": sec_v.get("message", "Unencrypted secret detected in configuration file."),
+        })
 
     return violations
 
@@ -553,7 +580,7 @@ def audit_test_integrity(*, repo_path: pathPath) -> typeDict[str, typeList[typeD
     advisories: typeList[typeDict[str, typeAny]] = []
     repo_name = repo_path.name
 
-    # 1. AST test-count non-regression against origin/develop on modified/deleted test files
+    # 1. AST test-count non-regression against origin/develop on modified, deleted, and untracked test files
     if (repo_path / ".git").exists():
         try:
             diff_res = subprocessRun(
@@ -563,13 +590,45 @@ def audit_test_integrity(*, repo_path: pathPath) -> typeDict[str, typeList[typeD
                 text=True,
                 check=False,
             )
+            status_res = subprocessRun(
+                ["git", "status", "--porcelain"],
+                cwd=str(repo_path),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            untracked_res = subprocessRun(
+                ["git", "ls-files", "--others", "--exclude-standard"],
+                cwd=str(repo_path),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
         except OSError:
             return {"errors": errors, "advisories": advisories}
         if diff_res.returncode == 0:
+            raw_changed: set[str] = set()
+            for rel in diff_res.stdout.splitlines():
+                if rel.strip():
+                    raw_changed.add(rel.strip())
+            if status_res.returncode == 0:
+                for line in status_res.stdout.splitlines():
+                    if len(line) >= 4:
+                        rel_part = line[3:].strip()
+                        if " -> " in rel_part:
+                            old_p, new_p = rel_part.split(" -> ", 1)
+                            raw_changed.add(old_p.strip())
+                            raw_changed.add(new_p.strip())
+                        elif rel_part:
+                            raw_changed.add(rel_part)
+            if untracked_res.returncode == 0:
+                for rel in untracked_res.stdout.splitlines():
+                    if rel.strip():
+                        raw_changed.add(rel.strip())
+
             changed_test_files = [
-                rel.strip() for rel in diff_res.stdout.splitlines()
-                if rel.strip()
-                and (
+                rel for rel in sorted(raw_changed)
+                if (
                     rel.endswith(("_test.go", "_test.py", ".test.js"))
                     or pathPath(rel).name.startswith("test_")
                     or (rel.endswith(".rs") and ("tests/" in rel or rel.startswith("tests/")))
@@ -605,7 +664,7 @@ def audit_test_integrity(*, repo_path: pathPath) -> typeDict[str, typeList[typeD
                         "message": f"Test count regressed relative to origin/develop ({base_total} -> {wt_total} across modified test files). Deleting tests is prohibited.",
                     })
 
-    # 2. Hollow-test advisory detector (Python & Go tests with zero assertions)
+    # 2. Hollow-test advisory detector (Python tests with zero assertions inside function body)
     assertion_tokens = (
         "assert",
         "require.",
@@ -619,8 +678,10 @@ def audit_test_integrity(*, repo_path: pathPath) -> typeDict[str, typeList[typeD
         "raises(",
         "self.assert",
         "assertRaises",
-        "verify",
-        "check",
+        "assert_called",
+        "assert_not_called",
+        "pytest.fail",
+        "self.fail(",
     )
     for root, dirs, files in osWalk(repo_path):
         dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS and not d.startswith(".")]
@@ -636,8 +697,8 @@ def audit_test_integrity(*, repo_path: pathPath) -> typeDict[str, typeList[typeD
             for node in astWalk(tree):
                 if not isinstance(node, (astFunctionDef, astAsyncFunctionDef)) or not node.name.startswith("test_"):
                     continue
-                src_seg = astUnparse(node)
-                if not any(tok in src_seg for tok in assertion_tokens):
+                body_src = "\n".join(astUnparse(stmt) for stmt in node.body)
+                if not any(tok in body_src for tok in assertion_tokens):
                     advisories.append({
                         "rule": "HOLLOW_TEST",
                         "severity": "ADVISORY",
@@ -686,7 +747,7 @@ def run_architecture_audit(
         advisories.extend(test_res["advisories"])
 
     errors.extend(audit_tier_boundaries(workspace_root=workspace_root, repo_paths=repo_paths))
-    if is_fleet:
+    if is_fleet or any(rp.name == "docker-deployment" for rp in repo_paths):
         errors.extend(audit_config_slice_and_secret_parity(workspace_root=workspace_root))
 
     return {

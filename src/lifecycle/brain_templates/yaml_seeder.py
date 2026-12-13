@@ -448,5 +448,5 @@ def _seed_workspace_go_work(
         formatted = "\n".join(f"\t{e}" for e in use_entries)
         use_block = f"\nuse (\n{formatted}\n)\n"
 
-    go_work_content = f"go 1.25\n{use_block}"
+    go_work_content = f"go 1.25.8\n{use_block}"
     create_file(workspace_dest / "go.work", go_work_content, dry_run)
