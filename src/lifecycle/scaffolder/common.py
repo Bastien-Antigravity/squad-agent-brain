@@ -189,7 +189,8 @@ RUN --mount=type=secret,id=fleet_token \\
       git config --file "$GIT_CONFIG_GLOBAL" url."https://x-access-token:${{TOKEN}}@github.com/Bastien-Antigravity/".insteadOf "https://github.com/Bastien-Antigravity/"; \\
     fi; \\
     trap 'rm -f /tmp/fleet.gitconfig' EXIT; \\
-    go mod download && \\
+    retry() {{ n=0; until "$@"; do n=$((n + 1)); [ "$n" -ge 4 ] && return 1; echo "Download failed (attempt $n/4), retrying in $((n * 5))s..." >&2; sleep $((n * 5)); done; }}; \\
+    retry go mod download && \\
     go mod verify
 
 COPY . .
@@ -222,7 +223,9 @@ RUN apk add --no-cache musl-dev gcc git
 WORKDIR /workspace/{name}
 COPY . .
 
-RUN if [ -f Cargo.lock ]; then cargo build --release --locked; else cargo build --release; fi
+RUN set -eu; \\
+    retry() {{ n=0; until "$@"; do n=$((n + 1)); [ "$n" -ge 4 ] && return 1; echo "Download failed (attempt $n/4), retrying in $((n * 5))s..." >&2; sleep $((n * 5)); done; }}; \\
+    if [ -f Cargo.lock ]; then retry cargo fetch --locked && cargo build --release --locked; else retry cargo fetch && cargo build --release; fi
 
 # === RUNTIME STAGE ===
 FROM alpine:3.20
@@ -262,17 +265,18 @@ RUN --mount=type=secret,id=fleet_token \\
     trap 'rm -f /tmp/fleet.gitconfig' EXIT; \\
     . /workspace/fleet-ffi.lock; \\
     test -n "${{MICROSERVICE_TOOLBOX_SHA}}" && test -n "${{DISTRIBUTED_CONFIG_SHA}}" && test -n "${{UNIVERSAL_LOGGER_SHA}}"; \\
+    retry() {{ n=0; until "$@"; do n=$((n + 1)); [ "$n" -ge 4 ] && return 1; echo "Download failed (attempt $n/4), retrying in $((n * 5))s..." >&2; sleep $((n * 5)); done; }}; \\
     git init /workspace/microservice-toolbox && \\
-    git -C /workspace/microservice-toolbox fetch --depth 1 https://github.com/Bastien-Antigravity/microservice-toolbox.git "${{MICROSERVICE_TOOLBOX_SHA}}" && \\
+    retry git -C /workspace/microservice-toolbox fetch --depth 1 https://github.com/Bastien-Antigravity/microservice-toolbox.git "${{MICROSERVICE_TOOLBOX_SHA}}" && \\
     git -C /workspace/microservice-toolbox checkout FETCH_HEAD && \\
     git init /workspace/distributed-config && \\
-    git -C /workspace/distributed-config fetch --depth 1 https://github.com/Bastien-Antigravity/distributed-config.git "${{DISTRIBUTED_CONFIG_SHA}}" && \\
+    retry git -C /workspace/distributed-config fetch --depth 1 https://github.com/Bastien-Antigravity/distributed-config.git "${{DISTRIBUTED_CONFIG_SHA}}" && \\
     git -C /workspace/distributed-config checkout FETCH_HEAD && \\
     git init /workspace/universal-logger && \\
-    git -C /workspace/universal-logger fetch --depth 1 https://github.com/Bastien-Antigravity/universal-logger.git "${{UNIVERSAL_LOGGER_SHA}}" && \\
+    retry git -C /workspace/universal-logger fetch --depth 1 https://github.com/Bastien-Antigravity/universal-logger.git "${{UNIVERSAL_LOGGER_SHA}}" && \\
     git -C /workspace/universal-logger checkout FETCH_HEAD && \\
-    cd /workspace/distributed-config && go mod download && go mod verify && CGO_ENABLED=1 go build -buildmode=c-shared -o /workspace/libdistconf.so ./cmd/libdistconf && \\
-    cd /workspace/universal-logger && go mod download && go mod verify && CGO_ENABLED=1 go build -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge
+    cd /workspace/distributed-config && retry go mod download && go mod verify && CGO_ENABLED=1 go build -buildmode=c-shared -o /workspace/libdistconf.so ./cmd/libdistconf && \\
+    cd /workspace/universal-logger && retry go mod download && go mod verify && CGO_ENABLED=1 go build -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge
 
 FROM alpine:3.20 AS cpp-builder
 RUN apk add --no-cache g++ make
@@ -322,14 +326,15 @@ RUN --mount=type=secret,id=fleet_token \\
     trap 'rm -f /tmp/fleet.gitconfig' EXIT; \\
     . /workspace/fleet-ffi.lock; \\
     test -n "${{UNIVERSAL_LOGGER_SHA}}" && test -n "${{MICROSERVICE_TOOLBOX_SHA}}"; \\
+    retry() {{ n=0; until "$@"; do n=$((n + 1)); [ "$n" -ge 4 ] && return 1; echo "Download failed (attempt $n/4), retrying in $((n * 5))s..." >&2; sleep $((n * 5)); done; }}; \\
     git init /workspace/universal-logger && \\
-    git -C /workspace/universal-logger fetch --depth 1 https://github.com/Bastien-Antigravity/universal-logger.git "${{UNIVERSAL_LOGGER_SHA}}" && \\
+    retry git -C /workspace/universal-logger fetch --depth 1 https://github.com/Bastien-Antigravity/universal-logger.git "${{UNIVERSAL_LOGGER_SHA}}" && \\
     git -C /workspace/universal-logger checkout FETCH_HEAD && \\
     git init /workspace/microservice-toolbox && \\
-    git -C /workspace/microservice-toolbox fetch --depth 1 https://github.com/Bastien-Antigravity/microservice-toolbox.git "${{MICROSERVICE_TOOLBOX_SHA}}" && \\
+    retry git -C /workspace/microservice-toolbox fetch --depth 1 https://github.com/Bastien-Antigravity/microservice-toolbox.git "${{MICROSERVICE_TOOLBOX_SHA}}" && \\
     git -C /workspace/microservice-toolbox checkout FETCH_HEAD && \\
     cd /workspace/universal-logger && \\
-    go mod download && \\
+    retry go mod download && \\
     go mod verify && \\
     CGO_ENABLED=1 go build -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge && \\
     cp /workspace/universal-logger/VERSION.txt /workspace/universal-logger/unilog/python/VERSION.txt && \\
@@ -353,7 +358,7 @@ COPY --from=go-builder /workspace/universal-logger/unilog/python /tmp/unilog-pyt
 # Install service dependencies and pinned ecosystem packages
 COPY requirements.txt .
 RUN grep -v "git+https://github.com/Bastien-Antigravity" requirements.txt > /tmp/requirements.txt && \\
-    pip install --no-cache-dir -r /tmp/requirements.txt && \\
+    pip install --no-cache-dir --retries 5 --timeout 60 -r /tmp/requirements.txt && \\
     pip install --no-cache-dir /tmp/microservice-toolbox/python /tmp/unilog-python && \\
     rm -rf /tmp/requirements.txt /tmp/microservice-toolbox /tmp/unilog-python
 

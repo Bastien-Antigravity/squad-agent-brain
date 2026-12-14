@@ -21,21 +21,22 @@ RUN --mount=type=secret,id=fleet_token \
     trap 'rm -f /tmp/fleet.gitconfig' EXIT; \
     . /workspace/fleet-ffi.lock; \
     test -n "${UNIVERSAL_LOGGER_SHA}" && test -n "${MICROSERVICE_TOOLBOX_SHA}" && test -n "${DISTRIBUTED_CONFIG_SHA}" && test -n "${SAFE_SOCKET_SHA}"; \
+    retry() { n=0; until "$@"; do n=$((n + 1)); [ "$n" -ge 4 ] && return 1; echo "Download failed (attempt $n/4), retrying in $((n * 5))s..." >&2; sleep $((n * 5)); done; }; \
     git init /workspace/universal-logger && \
-    git -C /workspace/universal-logger fetch --depth 1 https://github.com/Bastien-Antigravity/universal-logger.git "${UNIVERSAL_LOGGER_SHA}" && \
+    retry git -C /workspace/universal-logger fetch --depth 1 https://github.com/Bastien-Antigravity/universal-logger.git "${UNIVERSAL_LOGGER_SHA}" && \
     git -C /workspace/universal-logger checkout FETCH_HEAD && \
     git init /workspace/distributed-config && \
-    git -C /workspace/distributed-config fetch --depth 1 https://github.com/Bastien-Antigravity/distributed-config.git "${DISTRIBUTED_CONFIG_SHA}" && \
+    retry git -C /workspace/distributed-config fetch --depth 1 https://github.com/Bastien-Antigravity/distributed-config.git "${DISTRIBUTED_CONFIG_SHA}" && \
     git -C /workspace/distributed-config checkout FETCH_HEAD && \
     git init /workspace/safe-socket && \
-    git -C /workspace/safe-socket fetch --depth 1 https://github.com/Bastien-Antigravity/safe-socket.git "${SAFE_SOCKET_SHA}" && \
+    retry git -C /workspace/safe-socket fetch --depth 1 https://github.com/Bastien-Antigravity/safe-socket.git "${SAFE_SOCKET_SHA}" && \
     git -C /workspace/safe-socket checkout FETCH_HEAD && \
     git init /workspace/microservice-toolbox && \
-    git -C /workspace/microservice-toolbox fetch --depth 1 https://github.com/Bastien-Antigravity/microservice-toolbox.git "${MICROSERVICE_TOOLBOX_SHA}" && \
+    retry git -C /workspace/microservice-toolbox fetch --depth 1 https://github.com/Bastien-Antigravity/microservice-toolbox.git "${MICROSERVICE_TOOLBOX_SHA}" && \
     git -C /workspace/microservice-toolbox checkout FETCH_HEAD && \
-    (cd /workspace/universal-logger && go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge && cp /workspace/universal-logger/VERSION.txt /workspace/universal-logger/unilog/python/VERSION.txt && cp /workspace/libunilog.so /workspace/universal-logger/unilog/python/unilog/libunilog.so && cp /workspace/libunilog.h /workspace/universal-logger/unilog/python/unilog/libunilog.h) && \
-    (cd /workspace/distributed-config && go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libdistconf.so ./cmd/libdistconf) && \
-    (cd /workspace/safe-socket && go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libsafesocket.so ./cmd/libsafesocket)
+    (cd /workspace/universal-logger && retry go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libunilog.so ./src/cgo_bridge && cp /workspace/universal-logger/VERSION.txt /workspace/universal-logger/unilog/python/VERSION.txt && cp /workspace/libunilog.so /workspace/universal-logger/unilog/python/unilog/libunilog.so && cp /workspace/libunilog.h /workspace/universal-logger/unilog/python/unilog/libunilog.h) && \
+    (cd /workspace/distributed-config && retry go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libdistconf.so ./cmd/libdistconf) && \
+    (cd /workspace/safe-socket && retry go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libsafesocket.so ./cmd/libsafesocket)
 
 # === PYTHON RUNTIME STAGE ===
 FROM python:3.12-slim-bookworm
@@ -63,7 +64,7 @@ COPY --from=go-builder /workspace/safe-socket/safesock/python /tmp/safesock-pyth
 # Install service dependencies (filter private git URLs) and local ecosystem packages
 COPY requirements.txt .
 RUN grep -v "git+https://github.com/Bastien-Antigravity" requirements.txt > /tmp/requirements.txt && \
-    pip install --no-cache-dir -r /tmp/requirements.txt && \
+    pip install --no-cache-dir --retries 5 --timeout 60 -r /tmp/requirements.txt && \
     pip install --no-cache-dir /tmp/microservice-toolbox-python /tmp/unilog-python /tmp/distconf-python /tmp/safesock-python && \
     rm -rf /tmp/requirements.txt /tmp/microservice-toolbox-python /tmp/unilog-python /tmp/distconf-python /tmp/safesock-python
 
