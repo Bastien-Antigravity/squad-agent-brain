@@ -49,7 +49,7 @@ description: The {role_name} persona from the Bastien-Antigravity squad.
 """
     trailer_block = """
 # 🧭 COMPLEXITY GATE & CANONICAL TOOLBOX CONTRACT (IDE <-> SQUAD LINK)
-1. **Complexity Gate (Max 2 Files / Step)**: Before writing code, evaluate whether the request touches >2 files, >2 architectural layers, or multiple languages. If so, decompose it via `TaskDecomposer` (`08-Squad-Agent/src/lib/task_decomposer.py`) into sequential atomic micro-steps.
+1. **Proportional Complexity & Verification Gate**: Coherent single-service fixes (`<= 4` files, Mode 4 Direct-Action) execute directly with an upfront verification command. Before modifying shared Tier 0–2 libraries, `> 4` files, `> 2` architectural layers, or multiple languages, inspect blast radius via `gopls` / RAG code-graph tools and decompose via `TaskDecomposer` (`08-Squad-Agent/src/lib/task_decomposer.py`).
 2. **Canonical `microservice-toolbox` APIs ONLY**:
    - Version: `config.get_version()` / `appConfig.GetVersion()` (never scan directories for `VERSION.txt`).
    - Networking: `config.get_listen_addr(cap)`, `config.get_grpc_listen_addr(cap)`, `config.get_rest_addr(cap)` (never hardcode `127.0.0.1` or ports).

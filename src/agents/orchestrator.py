@@ -68,7 +68,7 @@ class OrchestratorAgent(BaseAgent):
             event_bus=event_bus,
             target_brain_id=target_brain_id,
         )
-        self.decomposer = TaskDecomposer(max_files_per_turn=2, split_threshold=4)
+        self.decomposer = TaskDecomposer(max_files_per_turn=4, split_threshold=4)
         self.tools = self.tools + [record_strategic_milestone, evaluate_and_split_task]
 
     # -----------------------------------------------------------------------------------------------

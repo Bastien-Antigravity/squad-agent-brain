@@ -26,6 +26,11 @@ from uuid import uuid4 as uuidUuid4
 
 from microservice_toolbox.messaging.config import NatsConfig as toolboxNatsConfig
 from microservice_toolbox.messaging.connector import connect as toolboxNatsConnect
+from microservice_toolbox.trace import (
+    get_mission_id as toolboxGetMissionID,
+    sanitize_mission_id as toolboxSanitizeMissionID,
+    set_mission_id as toolboxSetMissionID,
+)
 from src.interfaces.event_bus import SquadEventBus, normalize_topic
 from .deduplicator import EventDeduplicator
 from .local_bus import LocalEventBus
@@ -108,6 +113,12 @@ class DualSquadEventBus(SquadEventBus):
         topic = normalize_topic(topic)
         if "event_id" not in payload:
             payload["event_id"] = str(uuidUuid4())
+        if "mission_id" not in payload:
+            raw_ctx = payload.get("task_context")
+            ctx_mid = raw_ctx.get("mission_id") if isinstance(raw_ctx, dict) else None
+            active_mid = toolboxSanitizeMissionID(ctx_mid) or toolboxGetMissionID()
+            if active_mid:
+                payload["mission_id"] = active_mid
 
         if self.nats_connected:
             targets = []
@@ -175,6 +186,11 @@ class DualSquadEventBus(SquadEventBus):
                     event_id = payload.get("event_id")
                     if event_id and EventDeduplicator.is_duplicate(sub_key, event_id):
                         return
+                    raw_ctx = payload.get("task_context")
+                    ctx_mid = raw_ctx.get("mission_id") if isinstance(raw_ctx, dict) else None
+                    inbound_mid = toolboxSanitizeMissionID(payload.get("mission_id") or ctx_mid)
+                    if inbound_mid:
+                        toolboxSetMissionID(inbound_mid, logger=self.logger)
                     await callback(payload)
                 except Exception as e:
                     self.logger.error(f"SquadEventBus subscriber failed to process NATS payload: {e}")

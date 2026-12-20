@@ -25,6 +25,7 @@ KEY PARAMETERS:
 
 from asyncio import get_running_loop as asyncioGetRunningLoop, to_thread as asyncioToThread
 from contextvars import ContextVar as ctxContextVar
+from datetime import datetime as dtDateTime, timezone as dtTimezone
 from json import dumps as jsonDumps
 from os import environ as osEnviron, getenv as osGetenv, walk as osWalk
 from pathlib import Path as pathPath
@@ -34,6 +35,11 @@ from subprocess import TimeoutExpired as subprocessTimeoutExpired, run as subpro
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Set as typeSet, Tuple as typeTuple
 from google import genai as googleGenai
 from google.genai import errors as googleGenaiErrors, types as googleGenaiTypes
+from microservice_toolbox.trace import (
+    get_mission_id as toolboxGetMissionID,
+    sanitize_mission_id as toolboxSanitizeMissionID,
+    set_mission_id as toolboxSetMissionID,
+)
 
 from src.interfaces import SquadEventBus
 from src.lib.memory import RAGMemoryStore
@@ -181,6 +187,9 @@ class BaseAgent:
         self._ctx_task_context: ctxContextVar[typeOptional[typeDict[str, typeAny]]] = ctxContextVar(
             f"{self.Name}_{self.role_name}_task_context", default=None
         )
+        self._ctx_mission_id: ctxContextVar[str] = ctxContextVar(
+            f"{self.Name}_{self.role_name}_mission_id", default=""
+        )
 
         # Resolve target_brain_id (explicit kwarg > AppConfig > env > obsidian-brain)
         if isinstance(target_brain_id, str) and target_brain_id.strip():
@@ -264,6 +273,35 @@ class BaseAgent:
     @current_task_context.setter
     def current_task_context(self, value: typeOptional[typeDict[str, typeAny]]) -> None:
         self._ctx_task_context.set(value)
+
+    @property
+    def current_mission_id(self) -> str:
+        """Task-isolated active X-Bastien-Mission-ID correlation identifier."""
+        return self._ctx_mission_id.get()
+
+    @current_mission_id.setter
+    def current_mission_id(self, value: str) -> None:
+        self._ctx_mission_id.set(value or "")
+
+    # -----------------------------------------------------------------------------------------------
+
+    def _resolve_or_mint_mission_id(
+        self,
+        *,
+        session_id: str,
+        payload_mission_id: typeOptional[str] = None,
+        task_context: typeOptional[typeDict[str, typeAny]] = None,
+    ) -> str:
+        """Resolves an inbound mission_id or mints a deterministic session-scoped correlation ID."""
+        ctx_mid = task_context.get("mission_id") if isinstance(task_context, dict) else None
+        for candidate in (ctx_mid, payload_mission_id, toolboxGetMissionID()):
+            clean = toolboxSanitizeMissionID(candidate)
+            if clean:
+                return clean
+        clean_session = toolboxSanitizeMissionID(session_id)
+        if clean_session:
+            return f"M-{clean_session[:48]}"
+        return dtDateTime.now(dtTimezone.utc).strftime("M-%Y%m%d-%H%M%S")
 
     # -----------------------------------------------------------------------------------------------
 
@@ -442,7 +480,7 @@ class BaseAgent:
             from src.lib.task_decomposer import CANONICAL_TOOLBOX_REMINDERS
             guardrails_block = (
                 "# 🛡️ CANONICAL ECOSYSTEM & ANTI-BLOAT GUARDRAILS (MANDATORY)\n"
-                "1. **Complexity Gate**: Never modify more than 2 files in a single turn. If a request spans >2 files or >2 architectural layers, split it into sequential atomic steps.\n"
+                "1. **Proportional Complexity & Verification Gate**: Coherent single-service fixes (`<= 4` files, Mode 4 Direct-Action) execute directly with an explicit verification command. Before modifying Tier 0–2 shared libraries, `> 4` files, or `> 2` layers, inspect blast radius via `gopls`/RAG code-graph tools and split via `TaskDecomposer`.\n"
                 + "\n".join(f"- {r}" for r in CANONICAL_TOOLBOX_REMINDERS)
             )
             sections.append(guardrails_block)
@@ -598,6 +636,7 @@ class BaseAgent:
             task_context=task_context,
             fallback_message=content,
             fallback_sender=sender or "user",
+            mission_id=payload.get("mission_id"),
         )
 
     # -----------------------------------------------------------------------------------------------
@@ -627,6 +666,7 @@ class BaseAgent:
         source_brain: typeOptional[str] = None,
     ) -> None:
         """Publishes response to reply_topic and any cross-brain @brain:role targets with incremented handoff_hops."""
+        active_mission_id = self.current_mission_id or toolboxGetMissionID()
         payload_data: typeDict[str, typeAny] = {
             "sender": self.role_name,
             "session_id": session_id,
@@ -635,8 +675,12 @@ class BaseAgent:
             "source_brain_id": source_brain or self.target_brain_id or "obsidian-brain",
             "reply_topic": publish_topic,
         }
+        if active_mission_id:
+            payload_data["mission_id"] = active_mission_id
         if self.current_task_context is not None:
             outgoing_ctx = dict(self.current_task_context)
+            if active_mission_id:
+                outgoing_ctx.setdefault("mission_id", active_mission_id)
             if "@" in answer_text:
                 try:
                     current_hops = int(outgoing_ctx.get("handoff_hops", 0))
@@ -673,11 +717,21 @@ class BaseAgent:
         task_context: typeOptional[typeDict[str, typeAny]] = None,
         fallback_message: typeOptional[str] = None,
         fallback_sender: str = "user",
+        mission_id: typeOptional[str] = None,
     ) -> None:
         """Queries Gemini using conversation logs database history and broadcasts response."""
         self._refresh_llm_config()
         self.current_source_brain = source_brain
         self.current_task_context = dict(task_context) if type(task_context) is dict else None
+        active_mission_id = self._resolve_or_mint_mission_id(
+            session_id=session_id,
+            payload_mission_id=mission_id,
+            task_context=self.current_task_context,
+        )
+        self.current_mission_id = active_mission_id
+        toolboxSetMissionID(active_mission_id, logger=self.logger)
+        if self.current_task_context is not None:
+            self.current_task_context.setdefault("mission_id", active_mission_id)
         publish_topic = reply_topic or self.squad_chat_topic
 
         try:
@@ -841,6 +895,7 @@ class BaseAgent:
         finally:
             self.current_source_brain = None
             self.current_task_context = None
+            self.current_mission_id = ""
 
     # -----------------------------------------------------------------------------------------------
 
@@ -1009,6 +1064,10 @@ class BaseAgent:
             )
 
         run_env = dict(self.sandbox_env) if self.sandbox_env is not None else dict(osEnviron)
+        ctx = self.current_task_context or {}
+        active_mid = self.current_mission_id or str(ctx.get("mission_id") or "").strip() or toolboxGetMissionID()
+        if active_mid:
+            run_env["X_BASTIEN_MISSION_ID"] = active_mid
         try:
             proc = await asyncioToThread(
                 subprocessRun,
@@ -1237,7 +1296,7 @@ class BaseAgent:
                 k: v for k, v in osEnviron.items() if k not in _SCRUBBED_SUBPROCESS_SECRETS
             }
             ctx = self.current_task_context or {}
-            mission_id = str(ctx.get("mission_id") or "").strip()
+            mission_id = self.current_mission_id or str(ctx.get("mission_id") or "").strip() or toolboxGetMissionID()
             if mission_id:
                 scrubbed_env["X_BASTIEN_MISSION_ID"] = mission_id
 
@@ -1342,8 +1401,8 @@ class BaseAgent:
             except Exception as e:
                 try:
                     conn.rollback()
-                except Exception:
-                    pass
+                except Exception as rb_err:
+                    self.logger.debug(f"{self.Name} : Rollback warning on squad_chat_logs: {rb_err}")
                 self.logger.error(f"{self.Name} : Failed to insert squad_chat_logs: {e}")
             finally:
                 self.pool.putconn(conn)

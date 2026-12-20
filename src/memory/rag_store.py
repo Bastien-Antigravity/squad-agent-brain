@@ -23,6 +23,7 @@ from urllib import request as urllibRequest
 
 from microservice_toolbox.conn_manager.manager import NetworkManager as toolboxNetworkManager
 from microservice_toolbox.logger import ensure_safe_logger as toolboxSafeLogger
+from microservice_toolbox.trace import inject_headers as toolboxInjectHeaders
 from src.interfaces import MemoryStore
 
 # -----------------------------------------------------------------------------------------------
@@ -104,7 +105,7 @@ class RAGMemoryStore(MemoryStore):
             req = urllibRequest.Request(
                 url,
                 data=payload,
-                headers={"Content-Type": "application/json"},
+                headers=toolboxInjectHeaders({"Content-Type": "application/json"}),
             )
             for attempt in range(nm.max_retries):
                 try:

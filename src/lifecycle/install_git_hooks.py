@@ -4,26 +4,31 @@
 
 """
 ESSENTIAL PROCESS:
-Installs pre-commit, pre-push, post-commit, and post-merge git hooks inside the vault's
-resolved Git hooks directory (supporting standard repositories and Git submodules).
+Installs fleet-wide pre-commit, pre-push (with Raw-Push Guard), and vault post-commit/post-merge
+Git hooks across obsidian-brain and all repositories listed in inventory.json.
 
 DATA FLOW:
 1. Bootstraps microservice environment via bootstrap_microservice.
-2. Resolves the vault's Git hooks directory via `git rev-parse --git-path hooks`.
-3. Generates executable hook scripts invoking compliance (`--strict-imports --strict-lean`) and persona sync.
-4. Marks all generated hook scripts executable (chmod +x).
+2. Resolves target repositories (--fleet default, --vault-only, or --repo <name_or_path>).
+3. Resolves each repository's Git hooks directory via `git rev-parse --git-path hooks`.
+4. Writes executable POSIX hook scripts invoking strict staged compliance, staged secret scanning,
+   and FleetCommander raw-push governance enforcement.
 
 KEY PARAMETERS:
-- vault_root: Obsidian vault root directory.
-- git_hooks_dir: Resolved absolute path to the Git hooks directory.
+- --fleet: Install hooks across obsidian-brain and all repositories in inventory.json (default).
+- --vault-only: Install hooks strictly inside obsidian-brain.
+- --repo: Install hooks for a single repository name or path.
 """
 
+from argparse import ArgumentParser as argArgumentParser
+from json import loads as jsonLoads
 from os import chmod as osChmod, stat as osStat
 from os.path import join as osPathJoin
 from pathlib import Path as pathPath
 from stat import S_IEXEC as statSIexec
 from subprocess import run as subprocessRun
 from sys import exit as sysExit, path as sysPath
+from typing import Dict as typeDict, List as typeList, Optional as typeOptional
 
 try:
     from microservice_toolbox.utils.bootstrap import bootstrap_microservice
@@ -38,6 +43,35 @@ except ImportError:
 bootstrap_microservice(__file__, app_name="squad_agent_install_git_hooks")
 
 from lib.orchestration_lib import resolve_vault_and_workspace
+
+# -----------------------------------------------------------------------------------------------
+
+_RESOLVE_SQUAD_SNIPPET = """
+REPO_TOP="$(git rev-parse --show-toplevel)"
+cd "$REPO_TOP" || exit 1
+
+SQUAD_MAIN=""
+for candidate in \\
+    "$REPO_TOP/08-Squad-Agent/main.py" \\
+    "$REPO_TOP/../obsidian-brain/08-Squad-Agent/main.py" \\
+    "$REPO_TOP/../08-Squad-Agent/main.py" \\
+    "$REPO_TOP/../../obsidian-brain/08-Squad-Agent/main.py"; do
+    if [ -f "$candidate" ]; then
+        SQUAD_MAIN="$candidate"
+        break
+    fi
+done
+
+SQUAD_DIR="$(dirname "$SQUAD_MAIN" 2>/dev/null)"
+PY_BIN="python3"
+if [ -n "$SQUAD_DIR" ] && [ -f "$SQUAD_DIR/.venv/bin/python3" ]; then
+    PY_BIN="$SQUAD_DIR/.venv/bin/python3"
+elif [ -n "$SQUAD_DIR" ] && [ -f "$SQUAD_DIR/.venv/Scripts/python.exe" ]; then
+    PY_BIN="$SQUAD_DIR/.venv/Scripts/python.exe"
+elif [ -f "$REPO_TOP/.venv/bin/python3" ]; then
+    PY_BIN="$REPO_TOP/.venv/bin/python3"
+fi
+""".strip()
 
 # -----------------------------------------------------------------------------------------------
 
@@ -60,88 +94,79 @@ def resolve_git_hooks_dir(*, repo_root: pathPath) -> pathPath:
 # -----------------------------------------------------------------------------------------------
 
 
-def install_hooks(vault_root: str, git_hooks_dir: str) -> None:
-    """Writes and enables pre-commit, pre-push, post-commit, and post-merge Git hooks."""
-    hook_content = """#!/bin/sh
+def build_hooks_map(*, is_vault_repo: bool) -> typeDict[str, str]:
+    """Constructs POSIX hook script contents for either obsidian-brain or a microservice repository."""
+    frontmatter_step = ""
+    if is_vault_repo:
+        frontmatter_step = """
+if [ -n "$SQUAD_MAIN" ]; then
+    "$PY_BIN" "$SQUAD_MAIN" ensure-frontmatter --check || exit 1
+fi
+""".rstrip()
 
-cd "$(git rev-parse --show-toplevel)"
+    pre_commit_content = f"""#!/bin/sh
+{_RESOLVE_SQUAD_SNIPPET}
 
-# Note: Do NOT spawn CLI '09-RAG-Engine/main.py index' in the background here.
-# When the fleet is running, rag-engine's UnifiedWatcher indexes changed files incrementally,
-# and spawning 'rag_engine_index' collides with 'rag_engine_server' process locks.
-
-if [ -f "./08-Squad-Agent/.venv/bin/python3" ]; then
-    ./08-Squad-Agent/.venv/bin/python3 ./08-Squad-Agent/main.py persona-extractor --daemon > /dev/null 2>&1 &
-elif [ -f "./08-Squad-Agent/.venv/Scripts/python.exe" ]; then
-    ./08-Squad-Agent/.venv/Scripts/python.exe ./08-Squad-Agent/main.py persona-extractor --daemon > /dev/null 2>&1 &
-elif [ -f "./.venv/bin/python3" ]; then
-    ./.venv/bin/python3 ./08-Squad-Agent/main.py persona-extractor --daemon > /dev/null 2>&1 &
-elif [ -f "./.venv/Scripts/python.exe" ]; then
-    ./.venv/Scripts/python.exe ./08-Squad-Agent/main.py persona-extractor --daemon > /dev/null 2>&1 &
-else
-    python3 ./08-Squad-Agent/main.py persona-extractor --daemon > /dev/null 2>&1 &
+echo "🔍 Running pre-commit Compliance & Staged Secret Gate..."
+{frontmatter_step}
+if [ -n "$SQUAD_MAIN" ]; then
+    "$PY_BIN" "$SQUAD_MAIN" validate-compliance --staged --strict-imports --strict-lean || exit 1
+    "$PY_BIN" "$SQUAD_MAIN" audit-secret-leakage --staged --repo "$REPO_TOP" || exit 1
 fi
 """
 
-    pre_commit_content = """#!/bin/sh
+    pre_push_content = f"""#!/bin/sh
+{_RESOLVE_SQUAD_SNIPPET}
 
-cd "$(git rev-parse --show-toplevel)"
-
-if [ -f "./08-Squad-Agent/.venv/bin/python3" ]; then
-    PY_BIN="./08-Squad-Agent/.venv/bin/python3"
-elif [ -f "./08-Squad-Agent/.venv/Scripts/python.exe" ]; then
-    PY_BIN="./08-Squad-Agent/.venv/Scripts/python.exe"
-elif [ -f "./09-RAG-Engine/.venv/bin/python3" ]; then
-    PY_BIN="./09-RAG-Engine/.venv/bin/python3"
-elif [ -f "./09-RAG-Engine/.venv/Scripts/python.exe" ]; then
-    PY_BIN="./09-RAG-Engine/.venv/Scripts/python.exe"
-elif [ -f "./.venv/bin/python3" ]; then
-    PY_BIN="./.venv/bin/python3"
-elif [ -f "./.venv/Scripts/python.exe" ]; then
-    PY_BIN="./.venv/Scripts/python.exe"
-else
-    PY_BIN="python3"
+if [ "${{FLEET_COMMANDER_PUSH:-0}}" != "1" ]; then
+    echo "❌ Direct 'git push' is blocked by Bastien-Antigravity governance."
+    echo "👉 Use './fleet.sh push --repo <repo> -m \"...\"' (or '--fleet') so topological lockfiles, standalone builds, and non-regression gates execute."
+    exit 1
 fi
 
-echo "🔍 Running pre-commit Frontmatter & Strict Ecosystem Compliance Gate..."
-$PY_BIN ./08-Squad-Agent/main.py ensure-frontmatter --check || exit 1
-$PY_BIN ./08-Squad-Agent/main.py validate-compliance --staged --strict-imports --strict-lean || exit 1
-"""
-
-    pre_push_content = """#!/bin/sh
-
-cd "$(git rev-parse --show-toplevel)"
-
-if [ -f "./08-Squad-Agent/.venv/bin/python3" ]; then
-    PY_BIN="./08-Squad-Agent/.venv/bin/python3"
-elif [ -f "./08-Squad-Agent/.venv/Scripts/python.exe" ]; then
-    PY_BIN="./08-Squad-Agent/.venv/Scripts/python.exe"
-elif [ -f "./09-RAG-Engine/.venv/bin/python3" ]; then
-    PY_BIN="./09-RAG-Engine/.venv/bin/python3"
-elif [ -f "./09-RAG-Engine/.venv/Scripts/python.exe" ]; then
-    PY_BIN="./09-RAG-Engine/.venv/Scripts/python.exe"
-elif [ -f "./.venv/bin/python3" ]; then
-    PY_BIN="./.venv/bin/python3"
-elif [ -f "./.venv/Scripts/python.exe" ]; then
-    PY_BIN="./.venv/Scripts/python.exe"
-else
-    PY_BIN="python3"
+if [ "${{FLEET_COMMANDER_SKIP_HOOK_COMPLIANCE:-0}}" != "1" ] && [ -n "$SQUAD_MAIN" ]; then
+    echo "🛡️ Running pre-push Ecosystem Compliance Gate..."
+    "$PY_BIN" "$SQUAD_MAIN" validate-compliance "$REPO_TOP" || exit 1
 fi
-
-echo "🛡️ Running pre-push Ecosystem Compliance Gate..."
-$PY_BIN ./08-Squad-Agent/main.py validate-compliance . || exit 1
 """
 
-    hooks_config = {
+    hooks_config: typeDict[str, str] = {
         "pre-commit": pre_commit_content,
         "pre-push": pre_push_content,
-        "post-commit": hook_content,
-        "post-merge": hook_content,
     }
+
+    if is_vault_repo:
+        post_hook_content = f"""#!/bin/sh
+{_RESOLVE_SQUAD_SNIPPET}
+
+# Note: Do NOT spawn CLI '09-RAG-Engine/main.py index' in the background here.
+# When the fleet is running, rag-engine's UnifiedWatcher indexes changed files incrementally.
+if [ -n "$SQUAD_MAIN" ]; then
+    "$PY_BIN" "$SQUAD_MAIN" persona-extractor --daemon > /dev/null 2>&1 &
+fi
+"""
+        hooks_config["post-commit"] = post_hook_content
+        hooks_config["post-merge"] = post_hook_content
+
+    return hooks_config
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def install_hooks(
+    vault_root: str,
+    git_hooks_dir: str,
+    *,
+    is_vault_repo: bool = True,
+) -> bool:
+    """Writes and enables pre-commit, pre-push, and (for vault repos) post-commit/post-merge hooks."""
+    hooks_config = build_hooks_map(is_vault_repo=is_vault_repo)
 
     hooks_dir_path = pathPath(git_hooks_dir)
     hooks_dir_path.mkdir(parents=True, exist_ok=True)
 
+    all_ok = True
     for hook, content in hooks_config.items():
         hook_path = osPathJoin(git_hooks_dir, hook)
         try:
@@ -150,23 +175,103 @@ $PY_BIN ./08-Squad-Agent/main.py validate-compliance . || exit 1
 
             st = osStat(hook_path)
             osChmod(hook_path, st.st_mode | statSIexec)
-            print(f"✅ Successfully installed {hook} hook at {hook_path}")
-        except Exception as e:
-            print(f"❌ Failed to install {hook} hook: {e}")
+            print(f"✅ Installed {hook} hook at {hook_path}")
+        except OSError as e:
+            print(f"❌ Failed to install {hook} hook at {hook_path}: {e}")
+            all_ok = False
+    return all_ok
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def discover_fleet_repositories(*, vault_root: pathPath, workspace_root: pathPath) -> typeList[pathPath]:
+    """Loads existing Git repository roots from inventory.json alongside obsidian-brain."""
+    repos: typeList[pathPath] = []
+    seen = set()
+
+    def _add(cand: pathPath) -> None:
+        resolved = cand.resolve()
+        if resolved not in seen and resolved.is_dir() and (resolved / ".git").exists():
+            seen.add(resolved)
+            repos.append(resolved)
+
+    _add(vault_root)
+
+    inv_path = vault_root / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
+    try:
+        inv_data = jsonLoads(inv_path.read_text(encoding="utf-8"))
+        for entry in inv_data.get("repositories", []):
+            rel_path = str(entry.get("path", "")).lstrip("./")
+            if rel_path:
+                _add(workspace_root / rel_path)
+    except OSError as exc:
+        print(f"⚠️ Could not read fleet inventory at {inv_path}: {exc}")
+
+    return repos
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def install_fleet_hooks(
+    *,
+    vault_root: pathPath,
+    workspace_root: pathPath,
+    vault_only: bool = False,
+    target_repo: typeOptional[str] = None,
+) -> int:
+    """Installs hooks across requested repositories and returns the number of failed repos."""
+    if target_repo:
+        cand = pathPath(target_repo)
+        if not cand.is_absolute():
+            by_ws = workspace_root / target_repo
+            by_vault = vault_root / target_repo
+            cand = by_ws if by_ws.is_dir() else by_vault
+        targets = [cand.resolve()]
+    elif vault_only:
+        targets = [vault_root.resolve()]
+    else:
+        targets = discover_fleet_repositories(vault_root=vault_root, workspace_root=workspace_root)
+
+    vault_resolved = vault_root.resolve()
+    kms_resolved = (vault_resolved / "07-Core-KMS").resolve()
+    failures = 0
+
+    for repo_path in targets:
+        if not (repo_path / ".git").exists():
+            print(f"❌ Skipping non-Git directory: {repo_path}")
+            failures += 1
+            continue
+        hooks_dir = resolve_git_hooks_dir(repo_root=repo_path)
+        is_vault = repo_path in (vault_resolved, kms_resolved)
+        print(f"🪝 Configuring Git hooks for {repo_path.name} ({hooks_dir})...")
+        ok = install_hooks(str(repo_path), str(hooks_dir), is_vault_repo=is_vault)
+        if not ok:
+            failures += 1
+
+    return failures
 
 
 # -----------------------------------------------------------------------------------------------
 
 
 def main() -> None:
-    vault_root, _ = resolve_vault_and_workspace(__file__)
-    git_hooks_dir = resolve_git_hooks_dir(repo_root=vault_root)
+    parser = argArgumentParser(description="Install Bastien-Antigravity fleet-wide Git hooks.")
+    parser.add_argument("--fleet", action="store_true", help="Install hooks across obsidian-brain and all inventory repositories (default).")
+    parser.add_argument("--vault-only", action="store_true", help="Install hooks strictly inside obsidian-brain.")
+    parser.add_argument("--repo", "-r", type=str, default=None, help="Install hooks for a single repository name or path.")
+    args = parser.parse_args()
 
-    if not git_hooks_dir.parent.exists():
-        print(f"❌ Error: Git directory not found for {vault_root}. Make sure you are inside a Git repository.")
+    vault_root, workspace_root = resolve_vault_and_workspace(__file__)
+    failures = install_fleet_hooks(
+        vault_root=vault_root,
+        workspace_root=workspace_root,
+        vault_only=args.vault_only,
+        target_repo=args.repo,
+    )
+    if failures > 0:
         sysExit(1)
-
-    install_hooks(str(vault_root), str(git_hooks_dir))
 
 
 if __name__ == "__main__":

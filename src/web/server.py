@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles as fastapiStaticFiles
 from fastapi.middleware.cors import CORSMiddleware as fastapiCORSMiddleware
 from uvicorn import Config as uvicornConfig, Server as uvicornServer
 from microservice_toolbox.spec import ServiceSpec as toolboxServiceSpec, publish_service_spec as toolboxPublishServiceSpec
+from microservice_toolbox.trace import MissionIDMiddleware as toolboxMissionIDMiddleware
 
 # -----------------------------------------------------------------------------------------------
 
@@ -41,6 +42,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(toolboxMissionIDMiddleware)
 
 # Mount static files (MFE script)
 _STATIC_DIR = pathPath(__file__).parent / "static"

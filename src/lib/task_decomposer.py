@@ -5,23 +5,26 @@
 
 """
 ESSENTIAL PROCESS:
-TaskDecomposer — Deterministic Complexity Gate and Micro-Task Splitter for the AI Squad.
-Evaluates incoming user prompts across blast radius (file count), architectural layer span,
-polyglot scope, and action density to prevent context drift on fast models (e.g., gemini-3.8-flash).
+TaskDecomposer — Graph-Backed Proportional Complexity Gate and Verification Planner for the AI Squad.
+Evaluates incoming user prompts across file scope, Tier 0-2 shared library blast radius, code-graph
+inbound consumer counts, architectural layer span, and polyglot scope, recommending the appropriate
+operational mode and explicit Zone-1 verification contract.
 
 DATA FLOW:
-1. Input:   Raw user request or mission description string.
-2. Logic:   Scores complexity (1..10), identifies target files/layers/languages, and generates
-            atomic sequential micro-steps with injected canonical microservice-toolbox reminders.
+1. Input:   Raw user request string plus optional code-graph inbound dependent counts.
+2. Logic:   Scores complexity (1..10), classifies blast radius (LOCAL/MEDIUM/HIGH), recommends
+            proportional mode (Mode 4 Direct-Action vs Mode 1 Spec-First vs Mode 3 Fleet-Commander),
+            and builds an atomic micro-step plan with explicit verification commands.
 3. Output:  Structured decomposition dictionary and formatted markdown execution plan.
 
 KEY PARAMETERS:
-- max_files_per_turn: Maximum files an agent should modify in a single turn (default: 2).
-- split_threshold:    Complexity score threshold triggering mandatory task splitting (default: 4).
+- max_files_per_turn: Maximum coherent files per single step (default: 4).
+- split_threshold:    Complexity score threshold triggering task splitting (default: 4).
+- graph_impact_resolver: Optional callable returning inbound consumer count for a file path.
 """
 
 from re import IGNORECASE as reIGNORECASE, findall as reFindall, search as reSearch
-from typing import Any as typeAny, Dict as typeDict, List as typeList
+from typing import Any as typeAny, Callable as typeCallable, Dict as typeDict, List as typeList, Optional as typeOptional
 
 # -----------------------------------------------------------------------------------------------
 
@@ -59,6 +62,15 @@ LANGUAGE_PATTERNS: typeDict[str, str] = {
     "sql": r"\b(\.sql|postgres|timescaledb|select|insert)\b",
 }
 
+TIER_0_TO_2_SHARED_REPOS = (
+    "05-Fleet-Operation",
+    "safe-socket",
+    "distributed-config",
+    "flexible-logger",
+    "universal-logger",
+    "microservice-toolbox",
+)
+
 CANONICAL_TOOLBOX_REMINDERS: typeList[str] = [
     "Version Resolution: ALWAYS call `config.get_version()` (Python) or `appConfig.GetVersion()` (Go). NEVER scan parent directories for `VERSION.txt`.",
     "Dynamic Networking: ALWAYS call `config.get_listen_addr(cap)`, `config.get_grpc_listen_addr(cap)`, or `config.get_rest_addr(cap)`. NEVER hardcode `127.0.0.1` or ports.",
@@ -75,20 +87,60 @@ CANONICAL_TOOLBOX_REMINDERS: typeList[str] = [
 class TaskDecomposer:
     """
     @obsidian [[15-Safe-By-Design-Invariants]]
-    Evaluates prompt complexity and splits multi-layer or multi-file requests into
-    atomic, high-accuracy micro-steps suitable for single-turn execution.
+    Evaluates prompt complexity and graph blast radius, recommending the proportional
+    operational mode and explicit Zone-1 verification contract before implementation.
     """
 
     Name = "TaskDecomposer"
 
-    def __init__(self, *, max_files_per_turn: int = 2, split_threshold: int = 4) -> None:
+    def __init__(
+        self,
+        *,
+        max_files_per_turn: int = 4,
+        split_threshold: int = 4,
+        graph_impact_resolver: typeOptional[typeCallable[[str], int]] = None,
+    ) -> None:
         self.max_files_per_turn = max_files_per_turn
         self.split_threshold = split_threshold
+        self.graph_impact_resolver = graph_impact_resolver
 
     # -----------------------------------------------------------------------------------------------
 
-    def evaluate_complexity(self, prompt: str) -> typeDict[str, typeAny]:
-        """Computes a deterministic complexity breakdown for a user request."""
+    def _build_verification_contract(
+        self,
+        *,
+        detected_languages: typeList[str],
+        detected_files: typeList[str],
+        blast_radius: str,
+    ) -> typeList[str]:
+        """Generates deterministic Zone-1 test and compliance commands for the task."""
+        commands: typeList[str] = []
+        if "go" in detected_languages:
+            commands.append("GOWORK=off go test -v -race ./...")
+        if "python" in detected_languages:
+            commands.append("pytest -q")
+        if "rust" in detected_languages:
+            commands.append("cargo test --locked")
+        if "cpp" in detected_languages:
+            commands.append("ctest --test-dir build --output-on-failure")
+
+        target_hint = detected_files[0] if len(detected_files) == 1 else "<target_repo_or_file>"
+        commands.append(
+            f"python3 obsidian-brain/08-Squad-Agent/main.py validate-compliance {target_hint} --strict-imports --strict-lean"
+        )
+        if blast_radius == "HIGH":
+            commands.append("./fleet.sh audit --fleet")
+        return commands
+
+    # -----------------------------------------------------------------------------------------------
+
+    def evaluate_complexity(
+        self,
+        prompt: str,
+        *,
+        inbound_dependents: typeOptional[typeDict[str, int]] = None,
+    ) -> typeDict[str, typeAny]:
+        """Computes a deterministic, blast-radius-aware complexity breakdown for a user request."""
         text = (prompt or "").strip()
         lower_text = text.lower()
 
@@ -126,17 +178,40 @@ class TaskDecomposer:
             reSearch(r"\b(fleet|all\s+repos|all\s+services|across\s+the\s+ecosystem|every\s+microservice)\b", lower_text)
         )
 
-        # Compute deterministic score (1..10)
+        # 5. Evaluate Tier 0-2 shared library & code-graph blast radius
+        shared_repos_touched = [
+            repo for repo in TIER_0_TO_2_SHARED_REPOS
+            if repo.lower() in lower_text or any(repo.lower() in f.lower() for f in detected_files)
+        ]
+        resolved_dependents: typeDict[str, int] = dict(inbound_dependents or {})
+        if self.graph_impact_resolver is not None:
+            for f in detected_files:
+                if f not in resolved_dependents:
+                    resolved_dependents[f] = int(self.graph_impact_resolver(f) or 0)
+        high_impact_targets = [f for f, cnt in resolved_dependents.items() if cnt >= 3]
+
+        if is_fleet_wide or shared_repos_touched or high_impact_targets:
+            blast_radius = "HIGH"
+        elif len(detected_layers) >= 2 or len(detected_languages) > 1:
+            blast_radius = "MEDIUM"
+        else:
+            blast_radius = "LOCAL"
+
+        # 6. Compute proportional complexity score (1..10) without penalizing detailed specs
         score = 1
-        score += min(len(detected_files), 4)
+        if len(detected_files) > self.max_files_per_turn:
+            score += 3
+        elif len(detected_files) >= 3:
+            score += 2
+        elif len(detected_files) >= 1:
+            score += 1
+
         score += max(0, len(detected_layers) - 1)
         score += max(0, len(detected_languages) - 1) * 2
         if len(distinct_actions) >= 3:
             score += 1
-        if is_fleet_wide:
+        if blast_radius == "HIGH":
             score += 2
-        if len(text) > 700:
-            score += 1
         score = min(score, 10)
 
         requires_split = (
@@ -144,28 +219,59 @@ class TaskDecomposer:
             or len(detected_files) > self.max_files_per_turn
             or len(detected_layers) > 2
             or len(detected_languages) > 1
-            or is_fleet_wide
+            or blast_radius == "HIGH"
+        )
+
+        effective_layers = detected_layers or ["core_engine"]
+        effective_languages = detected_languages or ["python"]
+
+        if is_fleet_wide or shared_repos_touched:
+            recommended_mode = "Mode 3 (Fleet-Commander)"
+        elif (
+            "config_and_contracts" in effective_layers
+            or "storage_and_db" in effective_layers
+            or requires_split
+        ):
+            recommended_mode = "Mode 1 (Spec-First)"
+        else:
+            recommended_mode = "Mode 4 (Direct-Action)"
+
+        verification_contract = self._build_verification_contract(
+            detected_languages=effective_languages,
+            detected_files=detected_files,
+            blast_radius=blast_radius,
         )
 
         return {
             "complexity_score": score,
             "classification": "MULTI_STEP_REQUIRED" if requires_split else "ATOMIC",
             "requires_split": requires_split,
+            "blast_radius": blast_radius,
+            "recommended_mode": recommended_mode,
+            "shared_repos_touched": shared_repos_touched,
+            "high_impact_targets": high_impact_targets,
+            "inbound_dependents": resolved_dependents,
+            "verification_contract": verification_contract,
             "detected_files": detected_files,
-            "detected_layers": detected_layers or ["core_engine"],
-            "detected_languages": detected_languages or ["python"],
+            "detected_layers": effective_layers,
+            "detected_languages": effective_languages,
             "distinct_actions": distinct_actions,
             "is_fleet_wide": is_fleet_wide,
         }
 
     # -----------------------------------------------------------------------------------------------
 
-    def decompose_request(self, prompt: str) -> typeDict[str, typeAny]:
+    def decompose_request(
+        self,
+        prompt: str,
+        *,
+        inbound_dependents: typeOptional[typeDict[str, int]] = None,
+    ) -> typeDict[str, typeAny]:
         """
         Evaluates a request and decomposes it into ordered atomic micro-steps
-        with targeted ecosystem guardrail reminders.
+        with targeted ecosystem guardrail reminders and an explicit verification contract.
         """
-        analysis = self.evaluate_complexity(prompt)
+        analysis = self.evaluate_complexity(prompt, inbound_dependents=inbound_dependents)
         files = analysis["detected_files"]
         layers = analysis["detected_layers"]
         subtasks: typeList[typeDict[str, typeAny]] = []
@@ -175,7 +281,10 @@ class TaskDecomposer:
                 "step": 1,
                 "layer": layers[0],
                 "target_files": files[: self.max_files_per_turn],
-                "objective": "Execute atomic change and verify with `validate_compliance` (strict_imports + strict_lean).",
+                "objective": (
+                    "Execute coherent atomic change in Mode 4 (Direct-Action) and verify against "
+                    "the Explicit Verification Contract (Zone-1 tests + validate-compliance --strict-imports --strict-lean)."
+                ),
             })
         else:
             step_num = 1
@@ -217,7 +326,7 @@ class TaskDecomposer:
                         "layer": layer,
                         "target_files": [],
                         "objective": (
-                            f"Implement changes isolated to the `{layer}` layer (max {self.max_files_per_turn} files per turn) "
+                            f"Implement changes isolated to the `{layer}` layer (max {self.max_files_per_turn} files per step) "
                             "adhering strictly to `15-Safe-By-Design-Invariants.md`."
                         ),
                     })
@@ -243,21 +352,36 @@ class TaskDecomposer:
 
     # -----------------------------------------------------------------------------------------------
 
-    def format_execution_plan(self, prompt: str) -> str:
+    def format_execution_plan(
+        self,
+        prompt: str,
+        *,
+        inbound_dependents: typeOptional[typeDict[str, int]] = None,
+    ) -> str:
         """Formats the decomposition result as an actionable markdown directive for the LLM context."""
-        plan = self.decompose_request(prompt)
+        plan = self.decompose_request(prompt, inbound_dependents=inbound_dependents)
         lines = [
             f"### 🧭 Complexity Gate Assessment: `{plan['classification']}` (Score: {plan['complexity_score']}/10)",
+            f"- **Recommended Mode**: `{plan['recommended_mode']}`",
+            f"- **Blast Radius**: `{plan['blast_radius']}`",
             f"- **Detected Layers**: `{', '.join(plan['detected_layers'])}`",
             f"- **Detected Languages**: `{', '.join(plan['detected_languages'])}`",
         ]
+        if plan["shared_repos_touched"]:
+            lines.append(f"- **Tier 0-2 Shared Libraries**: `{', '.join(plan['shared_repos_touched'])}`")
+        if plan["high_impact_targets"]:
+            lines.append(f"- **High-Fanout Graph Targets (>=3 consumers)**: `{', '.join(plan['high_impact_targets'])}`")
         if plan["detected_files"]:
             lines.append(f"- **Target Files ({len(plan['detected_files'])})**: `{', '.join(plan['detected_files'])}`")
 
-        lines.append("\n#### 🛠️ Mandatory Micro-Step Execution Plan (Execute Sequentially — Max 2 Files/Turn):")
+        lines.append(f"\n#### 🛠️ Execution Plan (Max {self.max_files_per_turn} Coherent Files/Step):")
         for task in plan["subtasks"]:
             files_str = f" (`{', '.join(task['target_files'])}`)" if task["target_files"] else ""
             lines.append(f"{task['step']}. **[{task['layer']}]**{files_str}: {task['objective']}")
+
+        lines.append("\n#### ✅ Explicit Verification Contract:")
+        for cmd in plan["verification_contract"]:
+            lines.append(f"- `{cmd}`")
 
         lines.append("\n#### 🛡️ Non-Negotiable Ecosystem & Anti-Bloat Guardrails:")
         for rem in plan["canonical_toolbox_reminders"]:

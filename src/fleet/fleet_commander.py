@@ -23,6 +23,7 @@ KEY PARAMETERS:
 
 from argparse import ArgumentParser as argparseArgumentParser
 from json import load as jsonLoad
+from os import environ as osEnviron
 from os.path import isdir as osPathIsdir, join as osPathJoin
 from pathlib import Path as pathlibPath
 from shlex import split as shlexSplit
@@ -246,8 +247,11 @@ class FleetCommander:
         """
         try:
             cmd_list = shlexSplit(cmd) if isinstance(cmd, str) else list(cmd)
+            run_env = dict(osEnviron) if env is None else dict(env)
+            run_env["FLEET_COMMANDER_PUSH"] = "1"
+            run_env["FLEET_COMMANDER_SKIP_HOOK_COMPLIANCE"] = "1"
             result = subprocessRun(
-                cmd_list, cwd=cwd, env=env, shell=False,
+                cmd_list, cwd=cwd, env=run_env, shell=False,
                 capture_output=True, text=True, check=True
             )
             return result.stdout.strip(), None

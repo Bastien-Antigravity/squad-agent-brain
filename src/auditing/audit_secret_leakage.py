@@ -31,7 +31,7 @@ from json import dumps as jsonDumps, loads as jsonLoads
 from os import environ as osEnviron, replace as osReplace, walk as osWalk
 from pathlib import Path as pathlibPath
 from re import IGNORECASE as reIgnoreCase, compile as reCompile, escape as reEscape, match as reMatch, search as reSearch
-from subprocess import DEVNULL as subprocessDEVNULL, PIPE as subprocessPIPE, Popen as subprocessPopen
+from subprocess import DEVNULL as subprocessDEVNULL, PIPE as subprocessPIPE, Popen as subprocessPopen, run as subprocessRun
 from sys import exit as sysExit
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
 
@@ -46,6 +46,35 @@ SENSITIVE_KEY_REGEX = reCompile(
 IGNORED_LOG_DIRS = {
     ".git", ".venv", "venv", "node_modules", "target", "obj", "dist", "build", ".rag_cache", "__pycache__"
 }
+
+BINARY_OR_ARCHIVE_SUFFIXES = frozenset({
+    ".gz", ".zip", ".tar", ".tgz", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp",
+    ".pdf", ".woff", ".woff2", ".ttf", ".eot", ".so", ".dylib", ".dll", ".exe", ".bin",
+    ".o", ".a", ".pyc", ".db", ".sqlite",
+})
+
+PROHIBITED_STAGED_FILENAMES = frozenset({
+    ".env", ".env.local", ".env.production", ".env.development",
+    "id_rsa", "id_ed25519", "credentials.json",
+})
+
+PROHIBITED_STAGED_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+
+DUMMY_SECRET_MARKERS = (
+    "EXAMPLE", "DUMMY", "FAKE", "PLACEHOLDER", "TEST_TOKEN", "TESTKEY",
+    "00000000", "XXXXXXXX", "REDACTED", "CHANGEME", "YOUR_",
+)
+
+SOURCE_SECRET_PATTERNS = (
+    ("PLAINTEXT_PRIVATE_KEY", reCompile(r"-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PRIVATE\s+)?PRIVATE\s+KEY-----")),
+    ("HARDCODED_GITHUB_TOKEN", reCompile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,255}\b")),
+    ("HARDCODED_GITHUB_TOKEN", reCompile(r"\bgithub_pat_[A-Za-z0-9_]{50,255}\b")),
+    ("HARDCODED_GCP_API_KEY", reCompile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("HARDCODED_AWS_KEY", reCompile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("HARDCODED_BOT_TOKEN", reCompile(r"\bxox[baprs]-[0-9A-Za-z-]{24,}\b")),
+    ("HARDCODED_BOT_TOKEN", reCompile(r"\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b")),
+    ("HARDCODED_LLM_API_KEY", reCompile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}\b")),
+)
 
 # -----------------------------------------------------------------------------------------------
 
@@ -438,6 +467,221 @@ class SecretLeakAuditor:
 
         return violations
 
+    # -----------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _is_suppressed_or_dummy(*, line: str, prev_line: str, matched_token: str) -> bool:
+        """Returns True if line/prev_line carries inline suppression or token is an obvious placeholder."""
+        combined_ctx = f"{prev_line}\n{line}"
+        if "safe:ignore" in combined_ctx or "gitleaks:allow" in combined_ctx:
+            return True
+        upper_tok = matched_token.upper()
+        return any(marker in upper_tok for marker in DUMMY_SECRET_MARKERS)
+
+    # -----------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _is_prohibited_secret_path(*, rel_path: str) -> bool:
+        """Checks whether a tracked or staged path represents a raw secret/key file."""
+        p = pathlibPath(rel_path)
+        name_lower = p.name.lower()
+        if name_lower == ".env.example":
+            return False
+        if name_lower in PROHIBITED_STAGED_FILENAMES or name_lower.startswith(".env."):
+            return True
+        return name_lower.endswith(PROHIBITED_STAGED_SUFFIXES)
+
+    # -----------------------------------------------------------------------------------------------
+
+    def _scan_text_line(
+        self,
+        *,
+        file_label: str,
+        line_no: int,
+        line: str,
+        prev_line: str,
+        known_secrets: typeDict[str, str],
+    ) -> typeList[typeDict[str, typeAny]]:
+        """Scans a single source/diff line against high-confidence secret patterns and known secrets."""
+        hits: typeList[typeDict[str, typeAny]] = []
+        for rule_name, pattern in SOURCE_SECRET_PATTERNS:
+            match = pattern.search(line)
+            if not match:
+                continue
+            token = match.group(0)
+            if self._is_suppressed_or_dummy(line=line, prev_line=prev_line, matched_token=token):
+                continue
+            redacted = f"{token[:6]}...[REDACTED]" if len(token) > 10 else "[REDACTED]"
+            hits.append({
+                "file": file_label,
+                "line": line_no,
+                "rule": rule_name,
+                "message": f"High-confidence credential/key pattern detected ({redacted}). Remove and revoke/rotate immediately.",
+            })
+
+        for label, secret_val in known_secrets.items():
+            if len(secret_val) < 12 or secret_val not in line:
+                continue
+            if self._is_suppressed_or_dummy(line=line, prev_line=prev_line, matched_token=secret_val):
+                continue
+            hits.append({
+                "file": file_label,
+                "line": line_no,
+                "rule": "HARDCODED_KNOWN_SECRET",
+                "message": f"Plaintext value of encrypted secret '{label}' detected in source file.",
+            })
+        return hits
+
+    # -----------------------------------------------------------------------------------------------
+
+    def _audit_staged_diff(
+        self,
+        *,
+        target_repo: pathlibPath,
+        known_secrets: typeDict[str, str],
+    ) -> typeList[typeDict[str, typeAny]]:
+        """Scans staged filenames and staged added diff lines inside a Git repository."""
+        violations: typeList[typeDict[str, typeAny]] = []
+
+        names_res = subprocessRun(
+            ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+            cwd=str(target_repo),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if names_res.returncode == 0:
+            for rel_str in names_res.stdout.splitlines():
+                rel_clean = rel_str.strip()
+                if rel_clean and self._is_prohibited_secret_path(rel_path=rel_clean):
+                    violations.append({
+                        "file": str(target_repo / rel_clean),
+                        "line": 1,
+                        "rule": "STAGED_SECRET_FILE",
+                        "message": f"Prohibited secret/key file staged for commit: '{rel_clean}'.",
+                    })
+
+        diff_res = subprocessRun(
+            ["git", "diff", "--cached", "-U0", "--no-color"],
+            cwd=str(target_repo),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+        )
+        if diff_res.returncode != 0:
+            return violations
+
+        current_file = ""
+        current_line = 0
+        prev_added = ""
+        hunk_re = reCompile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+        for raw_line in diff_res.stdout.splitlines():
+            if raw_line.startswith("+++ b/"):
+                current_file = raw_line[6:].strip()
+                prev_added = ""
+                continue
+            hunk_m = hunk_re.match(raw_line)
+            if hunk_m:
+                current_line = int(hunk_m.group(1))
+                prev_added = ""
+                continue
+            if raw_line.startswith("+") and not raw_line.startswith("+++"):
+                added_line = raw_line[1:]
+                file_label = str(target_repo / current_file) if current_file else str(target_repo)
+                violations.extend(
+                    self._scan_text_line(
+                        file_label=file_label,
+                        line_no=max(current_line, 1),
+                        line=added_line,
+                        prev_line=prev_added,
+                        known_secrets=known_secrets,
+                    )
+                )
+                prev_added = added_line
+                current_line += 1
+
+        return violations
+
+    # -----------------------------------------------------------------------------------------------
+
+    def _collect_tracked_source_files(self, *, target_repo: pathlibPath) -> typeList[pathlibPath]:
+        """Collects tracked files via git ls-files, falling back to a pruned walk when not a git repo."""
+        ls_res = subprocessRun(
+            ["git", "ls-files"],
+            cwd=str(target_repo),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if ls_res.returncode == 0 and ls_res.stdout.strip():
+            return [target_repo / rel.strip() for rel in ls_res.stdout.splitlines() if rel.strip()]
+
+        collected: typeList[pathlibPath] = []
+        for root_str, dirs, files in osWalk(str(target_repo)):
+            dirs[:] = [d for d in dirs if d not in IGNORED_LOG_DIRS]
+            root_p = pathlibPath(root_str)
+            for fname in files:
+                collected.append(root_p / fname)
+        return collected
+
+    # -----------------------------------------------------------------------------------------------
+
+    def audit_source_secrets(
+        self,
+        *,
+        repo_path: typeOptional[pathlibPath] = None,
+        staged_only: bool = False,
+        known_secrets: typeOptional[typeDict[str, str]] = None,
+    ) -> typeList[typeDict[str, typeAny]]:
+        """Scans staged git diffs or tracked source files for hardcoded credentials and private keys."""
+        target_repo = (repo_path or self.workspace_root).resolve()
+        active_known = known_secrets if known_secrets is not None else self.extract_known_secrets()
+
+        if staged_only:
+            return self._audit_staged_diff(target_repo=target_repo, known_secrets=active_known)
+
+        violations: typeList[typeDict[str, typeAny]] = []
+        for candidate in self._collect_tracked_source_files(target_repo=target_repo):
+            if candidate.suffix.lower() in BINARY_OR_ARCHIVE_SUFFIXES or ".min." in candidate.name:
+                continue
+            try:
+                rel_str = str(candidate.relative_to(target_repo)).replace("\\", "/")
+            except ValueError:
+                rel_str = candidate.name
+
+            if self._is_prohibited_secret_path(rel_path=rel_str):
+                violations.append({
+                    "file": str(candidate),
+                    "line": 1,
+                    "rule": "TRACKED_SECRET_FILE",
+                    "message": f"Prohibited secret/key file tracked in repository: '{rel_str}'.",
+                })
+                continue
+
+            try:
+                if candidate.stat().st_size > 1_048_576:
+                    continue
+                text = candidate.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+
+            prev_line = ""
+            for idx, line in enumerate(text.splitlines(), start=1):
+                violations.extend(
+                    self._scan_text_line(
+                        file_label=str(candidate),
+                        line_no=idx,
+                        line=line,
+                        prev_line=prev_line,
+                        known_secrets=active_known,
+                    )
+                )
+                prev_line = line
+
+        return violations
+
 # -----------------------------------------------------------------------------------------------
 
 def main() -> None:
@@ -446,6 +690,9 @@ def main() -> None:
     parser.add_argument("--all-logs", action="store_true", help="Also scan rotated archive logs (*.log.1, *.log.2, etc.).")
     parser.add_argument("--full", action="store_true", help="Ignore incremental cursor cache and rescan all logs from byte 0.")
     parser.add_argument("--scrub", action="store_true", help="Automatically scrub leaked secrets from detected log files.")
+    parser.add_argument("--staged", action="store_true", help="Scan only staged git diff lines and filenames (fast pre-commit mode).")
+    parser.add_argument("--scan-source", action="store_true", help="Also scan tracked repository source files for hardcoded secrets/private keys.")
+    parser.add_argument("--repo", type=str, default=None, help="Target repository directory for --staged or --scan-source.")
     parser.add_argument("--json", action="store_true", help="Output results in JSON format.")
     args = parser.parse_args()
 
@@ -463,17 +710,66 @@ def main() -> None:
             workspace_root = resolved_ws
 
     auditor = SecretLeakAuditor(workspace_root=workspace_root)
+    known_secrets = auditor.extract_known_secrets()
+
+    if args.staged:
+        target_repo = pathlibPath(args.repo).resolve() if args.repo else pathlibPath.cwd().resolve()
+        all_violations = auditor.audit_source_secrets(
+            repo_path=target_repo,
+            staged_only=True,
+            known_secrets=known_secrets,
+        )
+        if args.json:
+            print(jsonDumps({"violations": all_violations, "total": len(all_violations)}, indent=2))
+            sysExit(1 if all_violations else 0)
+        if not all_violations:
+            print("✅ Staged Secret Scan: 0 leaked credentials or prohibited secret files.")
+            sysExit(0)
+        print(f"❌ STAGED SECRET SCAN BLOCKED ({len(all_violations)} violation(s)):")
+        for v in all_violations:
+            print(f"  ❌ [{v['rule']}] {v['file']}:{v['line']} — {v['message']}")
+        sysExit(1)
 
     config_violations = auditor.audit_config_files()
-    known_secrets = auditor.extract_known_secrets()
     log_violations = auditor.audit_log_files(
         known_secrets=known_secrets,
         scrub=args.scrub,
         include_rotated=args.all_logs,
         full_scan=args.full,
     )
+    source_violations: typeList[typeDict[str, typeAny]] = []
+    if args.scan_source:
+        if args.repo:
+            source_violations = auditor.audit_source_secrets(
+                repo_path=pathlibPath(args.repo).resolve(),
+                staged_only=False,
+                known_secrets=known_secrets,
+            )
+        else:
+            inv_path = workspace_root / "obsidian-brain" / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
+            scanned_roots: typeList[pathlibPath] = []
+            try:
+                inv_data = jsonLoads(inv_path.read_text(encoding="utf-8"))
+                for entry in inv_data.get("repositories", []):
+                    rel_p = str(entry.get("path", "")).lstrip("./")
+                    if rel_p:
+                        cand = (workspace_root / rel_p).resolve()
+                        if cand.is_dir() and cand not in scanned_roots:
+                            scanned_roots.append(cand)
+            except OSError:
+                scanned_roots = [workspace_root]
+            if not scanned_roots:
+                scanned_roots = [workspace_root]
+            for repo_dir in scanned_roots:
+                source_violations.extend(
+                    auditor.audit_source_secrets(
+                        repo_path=repo_dir,
+                        staged_only=False,
+                        known_secrets=known_secrets,
+                    )
+                )
 
-    all_violations = config_violations + log_violations
+    all_violations = config_violations + log_violations + source_violations
 
     if args.json:
         print(jsonDumps({"violations": all_violations, "total": len(all_violations)}, indent=2))
