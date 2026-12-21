@@ -19,10 +19,12 @@ KEY PARAMETERS:
 """
 
 from argparse import ArgumentParser as argArgumentParser
+from os import fsync as osFsync, replace as osReplace
 from os.path import join as osPathJoin
 from pathlib import Path as pathPath
-from re import sub as reSub
-from typing import Optional as typeOptional
+from re import search as reSearch, sub as reSub
+from sys import exit as sysExit
+from typing import List as typeList, Optional as typeOptional, Tuple as typeTuple
 
 from lib.bootstrap import ensure_virtualenv, prepend_venv_bin, ensure_import_paths
 from lib.orchestration_lib import setup_terminal, resolve_vault_and_workspace
@@ -45,36 +47,33 @@ MODES = {
 
 # -----------------------------------------------------------------------------------------------
 
-def _update_file_field(file_path: str, field_pattern: str, replacement: str) -> bool:
-    """
-    Updates a specific YAML field in a markdown file.
-    Returns True if the field was found and updated.
-    """
+def _atomic_write_text(file_path: str, content: str) -> None:
+    """Writes UTF-8 content to a sibling .tmp file, fsyncs, and atomically replaces target."""
+    target = pathPath(file_path)
+    tmp_path = target.with_name(f".{target.name}.tmp")
     try:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            content = f.read()
-    except FileNotFoundError:
-        return False
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            osFsync(handle.fileno())
+        osReplace(str(tmp_path), str(target))
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
-    new_content = reSub(field_pattern, replacement, content)
-
-    if new_content != content:
-        with open(file_path, 'w', encoding='utf-8') as f:
-            f.write(new_content)
-        return True
-    return False
 
 # -----------------------------------------------------------------------------------------------
 
+
 def apply_mode_protocol(choice: str, *, vault_root_override: typeOptional[pathPath] = None) -> bool:
     """
-    ATOMALLY updates all governance files to the new protocol.
-    Ensures zero drift between orchestration and root state logs.
+    Atomically updates all 3 governance files (MODE-MANUAL.md + both AI-Session-State.md files).
+    Pre-validates all target files and required fields before mutating disk, writes via
+    .tmp + fsync + os.replace, and verifies post-write agreement across all 3 files.
     """
     if choice not in MODES:
         return False
 
-    # Resolve paths relative to the obsidian-brain vault root
     if vault_root_override is not None:
         resolved_vault = pathPath(vault_root_override).resolve()
     else:
@@ -85,30 +84,63 @@ def apply_mode_protocol(choice: str, *, vault_root_override: typeOptional[pathPa
     session_orch = osPathJoin(str(orchestration_dir), "AI-Session-State.md")
     session_root = osPathJoin(str(resolved_vault), "AI-Session-State.md")
 
-    try:
-        with open(mode_file, "r", encoding="utf-8"):
-            pass
-    except FileNotFoundError:
-        print(f"❌ Error: MODE-MANUAL.md not found at {mode_file}")
-        return False
+    mode_pattern = r"active_mode:\s*\d+"
+    mode_replacement = f"active_mode: {choice}"
+    proto_pattern = r'active-protocol:\s*[\'"].*?[\'"]'
+    proto_replacement = f'active-protocol: "[[MODE-MANUAL#Mode-{choice}]]"'
 
-    # 1. Update MODE-MANUAL.md
-    _update_file_field(
-        mode_file,
-        r"active_mode:\s*\d+",
-        "active_mode: {0}".format(choice)
-    )
+    targets: typeList[typeTuple[str, str, str, str]] = [
+        ("MODE-MANUAL", mode_file, mode_pattern, mode_replacement),
+        ("AI-Session-State (Orch)", session_orch, proto_pattern, proto_replacement),
+        ("AI-Session-State (Root)", session_root, proto_pattern, proto_replacement),
+    ]
 
-    # 2. Atomically update BOTH AI-Session-State.md to match
-    field_pattern = r'active-protocol:\s*[\'"].*?[\'"]'
-    replacement = 'active-protocol: "[[MODE-MANUAL#Mode-{0}]]"'.format(choice)
+    # Phase 1: Validate all 3 files & required fields upfront before writing anything
+    staged_writes: typeList[typeTuple[str, str, str, bool]] = []
+    for label, fpath, pattern, replacement in targets:
+        try:
+            with open(fpath, "r", encoding="utf-8") as f:
+                original = f.read()
+        except OSError as exc:
+            print(f"❌ Error: Required governance file missing or unreadable ({label}) at {fpath}: {exc}")
+            return False
 
-    orch_synced = _update_file_field(session_orch, field_pattern, replacement)
-    root_synced = _update_file_field(session_root, field_pattern, replacement)
+        if not reSearch(pattern, original):
+            print(f"❌ Error: Required field pattern '{pattern}' missing in {label} ({fpath})")
+            return False
+
+        updated = reSub(pattern, replacement, original, count=1)
+        staged_writes.append((label, fpath, updated, updated != original))
+
+    # Phase 2: Atomic write (.tmp + fsync + os.replace)
+    sync_status = {}
+    for label, fpath, updated, changed in staged_writes:
+        if changed:
+            try:
+                _atomic_write_text(fpath, updated)
+            except OSError as exc:
+                print(f"❌ Error: Atomic write failed for {label} ({fpath}): {exc}")
+                return False
+            sync_status[label] = "Synced"
+        else:
+            sync_status[label] = "Already correct"
+
+    # Phase 3: Post-write agreement verification across all 3 governance files
+    for label, fpath, _, expected in targets:
+        try:
+            with open(fpath, "r", encoding="utf-8") as f:
+                verified = f.read()
+        except OSError as exc:
+            print(f"❌ Error: Post-write verification failed for {label} ({fpath}): {exc}")
+            return False
+        if expected not in verified:
+            print(f"❌ Error: Post-write state disagreement in {label} ({fpath}): expected '{expected}'")
+            return False
 
     print(f"\n✅ SUCCESS: Protocol successfully set to: {MODES[choice][0]}")
-    print(f"   AI-Session-State (Orch): {'Synced' if orch_synced else 'Already correct'}")
-    print(f"   AI-Session-State (Root): {'Synced' if root_synced else 'Already correct'}")
+    print(f"   MODE-MANUAL:             {sync_status['MODE-MANUAL']}")
+    print(f"   AI-Session-State (Orch): {sync_status['AI-Session-State (Orch)']}")
+    print(f"   AI-Session-State (Root): {sync_status['AI-Session-State (Root)']}")
 
     return True
 
@@ -142,7 +174,8 @@ def main() -> None:
     args = parser.parse_args()
     choice = args.mode if args.mode is not None else get_mode_choice_interactive()
     if choice:
-        apply_mode_protocol(choice)
+        if not apply_mode_protocol(choice):
+            sysExit(1)
     else:
         print("➡️ No changes made.")
 

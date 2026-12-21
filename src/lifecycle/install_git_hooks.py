@@ -22,7 +22,7 @@ KEY PARAMETERS:
 
 from argparse import ArgumentParser as argArgumentParser
 from json import loads as jsonLoads
-from os import chmod as osChmod, stat as osStat
+from os import chmod as osChmod, replace as osReplace, stat as osStat
 from os.path import join as osPathJoin
 from pathlib import Path as pathPath
 from stat import S_IEXEC as statSIexec
@@ -45,6 +45,20 @@ bootstrap_microservice(__file__, app_name="squad_agent_install_git_hooks")
 from lib.orchestration_lib import resolve_vault_and_workspace
 
 # -----------------------------------------------------------------------------------------------
+
+_HOOK_MARKER = "# [BASTIEN-FLEET-HOOK]"
+_LEGACY_BASTIEN_SIGNATURES = (
+    "Bastien-Antigravity governance",
+    "validate-compliance --staged",
+    "persona-extractor --daemon",
+)
+
+_LOCAL_HOOK_CHAIN_SNIPPET = """
+LOCAL_HOOK="$0.local"
+if [ -x "$LOCAL_HOOK" ]; then
+    "$LOCAL_HOOK" "$@" || exit $?
+fi
+""".strip()
 
 _RESOLVE_SQUAD_SNIPPET = """
 REPO_TOP="$(git rev-parse --show-toplevel)"
@@ -105,18 +119,29 @@ fi
 """.rstrip()
 
     pre_commit_content = f"""#!/bin/sh
+{_HOOK_MARKER}
 {_RESOLVE_SQUAD_SNIPPET}
+{_LOCAL_HOOK_CHAIN_SNIPPET}
 
 echo "🔍 Running pre-commit Compliance & Staged Secret Gate..."
-{frontmatter_step}
-if [ -n "$SQUAD_MAIN" ]; then
-    "$PY_BIN" "$SQUAD_MAIN" validate-compliance --staged --strict-imports --strict-lean || exit 1
-    "$PY_BIN" "$SQUAD_MAIN" audit-secret-leakage --staged --repo "$REPO_TOP" || exit 1
+if [ -z "$SQUAD_MAIN" ]; then
+    if [ "${{BASTIEN_ALLOW_STANDALONE_COMMIT:-0}}" = "1" ]; then
+        echo "⚠️ Bastien governance engine (08-Squad-Agent/main.py) not found; proceeding due to BASTIEN_ALLOW_STANDALONE_COMMIT=1." >&2
+        exit 0
+    fi
+    echo "❌ Bastien-Antigravity governance engine (08-Squad-Agent/main.py) not found." >&2
+    echo "👉 Commit blocked to prevent silent bypass. Set BASTIEN_ALLOW_STANDALONE_COMMIT=1 only for standalone non-workspace checkouts." >&2
+    exit 1
 fi
+{frontmatter_step}
+"$PY_BIN" "$SQUAD_MAIN" validate-compliance --staged --strict-imports --strict-lean || exit 1
+"$PY_BIN" "$SQUAD_MAIN" audit-secret-leakage --staged --repo "$REPO_TOP" || exit 1
 """
 
     pre_push_content = f"""#!/bin/sh
+{_HOOK_MARKER}
 {_RESOLVE_SQUAD_SNIPPET}
+{_LOCAL_HOOK_CHAIN_SNIPPET}
 
 if [ "${{FLEET_COMMANDER_PUSH:-0}}" != "1" ]; then
     echo "❌ Direct 'git push' is blocked by Bastien-Antigravity governance."
@@ -124,7 +149,11 @@ if [ "${{FLEET_COMMANDER_PUSH:-0}}" != "1" ]; then
     exit 1
 fi
 
-if [ "${{FLEET_COMMANDER_SKIP_HOOK_COMPLIANCE:-0}}" != "1" ] && [ -n "$SQUAD_MAIN" ]; then
+if [ "${{FLEET_COMMANDER_SKIP_HOOK_COMPLIANCE:-0}}" != "1" ]; then
+    if [ -z "$SQUAD_MAIN" ]; then
+        echo "❌ Bastien-Antigravity governance engine (08-Squad-Agent/main.py) not found during pre-push check." >&2
+        exit 1
+    fi
     echo "🛡️ Running pre-push Ecosystem Compliance Gate..."
     "$PY_BIN" "$SQUAD_MAIN" validate-compliance "$REPO_TOP" || exit 1
 fi
@@ -137,7 +166,9 @@ fi
 
     if is_vault_repo:
         post_hook_content = f"""#!/bin/sh
+{_HOOK_MARKER}
 {_RESOLVE_SQUAD_SNIPPET}
+{_LOCAL_HOOK_CHAIN_SNIPPET}
 
 # Note: Do NOT spawn CLI '09-RAG-Engine/main.py index' in the background here.
 # When the fleet is running, rag-engine's UnifiedWatcher indexes changed files incrementally.
@@ -169,7 +200,29 @@ def install_hooks(
     all_ok = True
     for hook, content in hooks_config.items():
         hook_path = osPathJoin(git_hooks_dir, hook)
+        local_backup = f"{hook_path}.local"
         try:
+            existing_content: typeOptional[str] = None
+            try:
+                with open(hook_path, "r", encoding="utf-8", errors="ignore") as prev_f:
+                    existing_content = prev_f.read()
+            except FileNotFoundError:
+                existing_content = None
+
+            is_bastien_managed = (
+                existing_content is not None
+                and (
+                    _HOOK_MARKER in existing_content
+                    or any(sig in existing_content for sig in _LEGACY_BASTIEN_SIGNATURES)
+                )
+            )
+            if existing_content is not None and not is_bastien_managed:
+                if not pathPath(local_backup).exists():
+                    osReplace(hook_path, local_backup)
+                    st_local = osStat(local_backup)
+                    osChmod(local_backup, st_local.st_mode | statSIexec)
+                    print(f"🔗 Preserved pre-existing {hook} hook at {local_backup} (chained)")
+
             with open(hook_path, "w", encoding="utf-8") as f:
                 f.write(content)
 

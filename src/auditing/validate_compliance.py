@@ -548,7 +548,7 @@ class ComplianceAuditor:
                     "fleet_version.py", "preflight_check.py", "joint_audit_purger.py",
                     "audit_ports.py", "ensure_frontmatter.py", "hardening_yaml.py",
                     "improved_transformer.py", "debloat_audit.py", "audit_secret_leakage.py",
-                    "archive.py", "scenario_orchestrator.py", "terminal_ui.rs"
+                    "archive.py", "terminal_ui.rs"
                 }
                 allow_print = (
                     is_library_repo or

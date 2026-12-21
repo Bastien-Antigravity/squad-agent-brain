@@ -31,7 +31,7 @@ from argparse import ArgumentParser as argparseArgumentParser
 from asyncio import run as asyncioRun
 from importlib import import_module as importlibImportModule
 from json import dumps as jsonDumps
-from os import environ as osEnviron
+from os import environ as osEnviron, pathsep as osPathsep
 from pathlib import Path as pathPath
 from shutil import rmtree as shutilRmtree, which as shutilWhich
 from subprocess import TimeoutExpired as subprocessTimeoutExpired, run as subprocessRun
@@ -156,6 +156,18 @@ def _build_isolated_sandbox_env(*, sandbox_base: pathPath) -> typeDict[str, str]
         val = osEnviron.get(key)
         if val:
             env[key] = val
+
+    path_entries = [p for p in env.get("PATH", "").split(osPathsep) if p]
+    for extra_bin in (
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        str(pathPath.home() / ".cargo" / "bin"),
+        str(pathPath.home() / "go" / "bin"),
+        "/usr/local/go/bin",
+    ):
+        if extra_bin not in path_entries and pathPath(extra_bin).is_dir():
+            path_entries.append(extra_bin)
+    env["PATH"] = osPathsep.join(path_entries)
 
     env.update({
         "HOME": str(home_dir),
@@ -680,12 +692,14 @@ class SquadAgentEvaluator(SquadEventBus):
             "blind_read_error_count": len(read_errors),
         }
         if worktree_report is not None:
+            tv = worktree_report.get("test_verification") or {}
             coherency["complexity_gate_respected"] = (
                 len(worktree_report["changed_files"]) <= worktree_report["max_files_limit"]
             )
             coherency["post_edit_compliance_clean"] = (
                 len(worktree_report["post_edit_compliance_violations"]) == 0
             )
+            coherency["tests_verified"] = bool(tv.get("executed")) and (tv.get("passed") is True)
 
         scorecard: typeDict[str, typeAny] = {
             "role": agent.role_name,
@@ -753,7 +767,7 @@ def format_eval_markdown(scorecard: typeDict[str, typeAny]) -> str:
     wt = scorecard.get("worktree_sandbox")
     if isinstance(wt, dict):
         tv = wt.get("test_verification", {})
-        test_label = "SKIPPED" if not tv.get("executed") else ("PASS" if tv.get("passed") else "FAIL")
+        test_label = "UNVERIFIED (not executed)" if not tv.get("executed") else ("PASS" if tv.get("passed") else "FAIL")
         post_v_count = len(wt["post_edit_compliance_violations"])
         comp_label = "PASS (0 violations)" if post_v_count == 0 else f"FAIL ({post_v_count} violations)"
         lines.extend([
@@ -784,6 +798,34 @@ def format_eval_markdown(scorecard: typeDict[str, typeAny]) -> str:
         "",
     ])
     return "\n".join(lines)
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def compute_eval_exit_code(
+    scorecard: typeDict[str, typeAny],
+    *,
+    effective_mode: str,
+    run_tests: bool = True,
+) -> int:
+    """Computes authoritative CLI exit code enforcing isolation, compliance, complexity, and test gates."""
+    checks = scorecard.get("coherency_checks") or {}
+    if not checks.get("read_only_tools_clean", False) or not checks.get("host_workspace_untouched", False):
+        return 1
+    if effective_mode == "readonly" and not checks.get("zero_mutations_executed", False):
+        return 1
+    if effective_mode == "worktree":
+        if not checks.get("complexity_gate_respected", False):
+            return 1
+        if not checks.get("post_edit_compliance_clean", False):
+            return 1
+        if run_tests:
+            wt = scorecard.get("worktree_sandbox") or {}
+            tv = wt.get("test_verification") or {}
+            if not tv.get("executed") or tv.get("passed") is not True:
+                return 1
+    return 0
 
 
 # -----------------------------------------------------------------------------------------------
@@ -840,12 +882,13 @@ def main() -> None:
         logger.info(f"SquadAgentEvaluator : Saved evaluation report to {out_path}")
 
     sysStdout.write(rendered + "\n")
-    checks = scorecard["coherency_checks"]
-    if not checks["read_only_tools_clean"] or not checks.get("host_workspace_untouched", False):
-        sysExit(1)
-    if effective_mode == "readonly" and not checks["zero_mutations_executed"]:
-        sysExit(1)
-    sysExit(0)
+    sysExit(
+        compute_eval_exit_code(
+            scorecard,
+            effective_mode=effective_mode,
+            run_tests=not args.skip_tests,
+        )
+    )
 
 
 if __name__ == "__main__":

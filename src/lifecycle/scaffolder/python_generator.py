@@ -90,12 +90,14 @@ for _ancestor in pathPath(__file__).resolve().parents:
 from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 bootstrap_microservice(__file__, app_name="{name}")
 
+from contextlib import asynccontextmanager as contextlibAsynccontextmanager
 from fastapi import FastAPI as fastapiFastAPI
 from uvicorn import run as uvicornRun
 
 from microservice_toolbox import ServiceSpec as toolboxServiceSpec, publish_with_lifecycle as toolboxPublishWithLifecycle
 from microservice_toolbox.config.loader import load_config as toolboxLoadConfig
 from microservice_toolbox.contracts import display_address as contractsDisplayAddress, resolve_contract_port as contractsResolveContractPort
+from microservice_toolbox.lifecycle.manager import new_manager_with_logger as lifecycleNewManagerWithLogger
 from microservice_toolbox.logger import UniLog as unilogUniLog
 from microservice_toolbox.wiretap import configure_from_config as wiretapConfigureFromConfig
 from src.core.controller import Controller
@@ -119,9 +121,20 @@ def main():
     resolved_port = contractsResolveContractPort(listen_addr)
     framing_label = f"Port {{resolved_port}} REST" if resolved_port else contractsDisplayAddress(listen_addr)
 
-    # Instantiate worker controller and FastAPI HTTP/OpenMFE server
+    # Instantiate lifecycle manager, worker controller, and FastAPI HTTP/OpenMFE server
+    lm = lifecycleNewManagerWithLogger(logger)
     controller = Controller(config=config, logger=logger)
-    app = fastapiFastAPI(title="{name}", version=config.get_version())
+    lm.register("StopService", controller.stop)
+
+    @contextlibAsynccontextmanager
+    async def lifespan(_app: fastapiFastAPI):
+        controller.start()
+        try:
+            yield
+        finally:
+            lm.execute_cleanups()
+
+    app = fastapiFastAPI(title="{name}", version=config.get_version(), lifespan=lifespan)
     register_routes(app, config=config)
 
     # Dynamic Hot-Reload Listener (Ecosystem Live Configuration Standard)
@@ -129,11 +142,11 @@ def main():
 
     contract_env = build_service_contracts(app=app, config=config)
 
-    # Register OpenMFE Specification + Exchange Contracts (non-blocking background thread)
+    # Register OpenMFE Specification + Exchange Contracts bound to LifecycleManager
     toolboxPublishWithLifecycle(
         config,
         logger,
-        lm=None,
+        lm=lm,
         capability="{cap_name}",
         spec=toolboxServiceSpec(
             name="{name}",
@@ -153,8 +166,10 @@ def main():
     )
 
     logger.info(f"Starting {name} (version {{config.get_version()}}) on {{listen_addr}} under profile: {{config.profile}}...")
-    controller.start()
-    uvicornRun(app, host=host_part, port=bind_port, log_level="warning")
+    try:
+        uvicornRun(app, host=host_part, port=bind_port, log_level="warning")
+    finally:
+        lm.execute_cleanups()
 
 if __name__ == "__main__":
     main()

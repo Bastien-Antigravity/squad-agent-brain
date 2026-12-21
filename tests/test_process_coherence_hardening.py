@@ -27,10 +27,11 @@ from unittest.mock import MagicMock as mockMagicMock, patch as mockPatch
 from fastapi.testclient import TestClient as fastapiTestClient
 from microservice_toolbox.trace import set_mission_id as toolboxSetMissionID
 
+from src.agents.orchestrator import OrchestratorAgent
 from src.auditing.audit_secret_leakage import SecretLeakAuditor
 from src.core.switch_mode import apply_mode_protocol
 from src.lib.task_decomposer import TaskDecomposer
-from src.lifecycle.install_git_hooks import install_fleet_hooks
+from src.lifecycle.install_git_hooks import install_fleet_hooks, install_hooks
 from src.memory.rag_store import RAGMemoryStore
 from src.messaging.dual_bus import DualSquadEventBus
 from src.messaging.local_bus import LocalEventBus
@@ -86,6 +87,16 @@ def test_switch_mode_apply_protocol_updates_manual_and_session_states(tmp_path: 
     assert 'active-protocol: "[[MODE-MANUAL#Mode-1]]"' in root_state.read_text(encoding="utf-8")
 
     assert apply_mode_protocol("9", vault_root_override=fake_vault) is False
+
+    # Missing session file must fail atomically without mutating MODE-MANUAL.md
+    orch_state.unlink()
+    assert apply_mode_protocol("4", vault_root_override=fake_vault) is False
+    assert "active_mode: 1" in mode_file.read_text(encoding="utf-8")
+
+    # Missing required field must fail atomically without partial writes
+    orch_state.write_text("---\nstatus: broken\n---\n", encoding="utf-8")
+    assert apply_mode_protocol("4", vault_root_override=fake_vault) is False
+    assert "active_mode: 1" in mode_file.read_text(encoding="utf-8")
 
 
 # -----------------------------------------------------------------------------------------------
@@ -182,6 +193,44 @@ def test_install_fleet_hooks_and_pre_push_raw_push_guard(tmp_path: pathlibPath) 
     )
     assert allowed_res.returncode == 0
 
+    # Pre-existing custom hook must be preserved as <hook>.local and chained; missing SQUAD_MAIN must fail closed
+    custom_repo = tmp_path / "custom-hook-repo"
+    _init_git_repo(repo_dir=custom_repo)
+    hooks_dir = custom_repo / ".git" / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    orig_pre_commit = hooks_dir / "pre-commit"
+    orig_pre_commit.write_text("#!/bin/sh\necho CUSTOM_LOCAL_HOOK_RAN\n", encoding="utf-8")
+
+    assert install_hooks(str(custom_repo), str(hooks_dir), is_vault_repo=False) is True
+    assert (hooks_dir / "pre-commit.local").is_file()
+    assert "CUSTOM_LOCAL_HOOK_RAN" in (hooks_dir / "pre-commit.local").read_text(encoding="utf-8")
+
+    isolated_env = {k: v for k, v in osEnviron.items() if k != "BASTIEN_ALLOW_STANDALONE_COMMIT"}
+    fail_closed_res = subprocessRun(
+        ["/bin/sh", str(orig_pre_commit)],
+        cwd=str(custom_repo),
+        env=isolated_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert fail_closed_res.returncode != 0
+    assert "CUSTOM_LOCAL_HOOK_RAN" in fail_closed_res.stdout
+    assert "not found" in (fail_closed_res.stdout + fail_closed_res.stderr)
+
+    override_env = dict(isolated_env)
+    override_env["BASTIEN_ALLOW_STANDALONE_COMMIT"] = "1"
+    override_res = subprocessRun(
+        ["/bin/sh", str(orig_pre_commit)],
+        cwd=str(custom_repo),
+        env=override_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert override_res.returncode == 0
+    assert "CUSTOM_LOCAL_HOOK_RAN" in override_res.stdout
+
 
 # -----------------------------------------------------------------------------------------------
 
@@ -218,6 +267,46 @@ def test_task_decomposer_proportional_mode_and_blast_radius() -> None:
     assert fanout_res["blast_radius"] == "HIGH"
     assert "internal/core.py" in fanout_res["high_impact_targets"]
     assert fanout_res["requires_split"] is True
+    assert fanout_res["graph_impact_status"] == "verified"
+
+    # Markdown/YAML-only changes must not emit spurious pytest -q commands
+    docs_res = decomposer.evaluate_complexity("Update documentation in docs/README.md and config/native.yaml")
+    assert "pytest -q" not in docs_res["verification_contract"]
+    assert "python3 obsidian-brain/08-Squad-Agent/main.py ensure-frontmatter --check" in docs_res["verification_contract"]
+    assert docs_res["graph_impact_status"] == "heuristic_only"
+
+    # OrchestratorAgent connects TaskDecomposer directly to PostgreSQL codebase graph when pg_pool is provided
+    mock_cursor = mockMagicMock()
+    mock_cursor.fetchone.return_value = (5,)
+    mock_conn = mockMagicMock()
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+    mock_pool = mockMagicMock()
+    mock_pool.getconn.return_value = mock_conn
+
+    fake_cfg = mockMagicMock()
+    fake_cfg.data = {"capabilities": {"squad_agent": {"target_brain_id": "obsidian-brain", "gemini_model": "gemini-3.8-flash"}}}
+    fake_cfg.get_capability.return_value = fake_cfg.data["capabilities"]["squad_agent"]
+    fake_cfg.get_version.return_value = "1.0.0"
+
+    orch = OrchestratorAgent(
+        config=fake_cfg,
+        logger=mockMagicMock(),
+        pg_pool=mock_pool,
+        event_bus=LocalEventBus(),
+    )
+    plan_md = orch.decomposer.format_execution_plan("Refactor shared helper in src/core/router.py")
+    assert "graph_impact_status=verified" in plan_md
+    assert "High-Fanout Graph Targets" in plan_md
+    assert "src/core/router.py" in plan_md
+
+    orch_offline = OrchestratorAgent(
+        config=fake_cfg,
+        logger=mockMagicMock(),
+        pg_pool=None,
+        event_bus=LocalEventBus(),
+    )
+    offline_plan = orch_offline.decomposer.format_execution_plan("Refactor shared helper in src/core/router.py")
+    assert "graph_impact_status=heuristic_only" in offline_plan
 
 
 # -----------------------------------------------------------------------------------------------

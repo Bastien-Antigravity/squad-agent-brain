@@ -38,7 +38,12 @@ for _candidate in (str(TOOLBOX_PY_DIR), str(SQUAD_DIR)):
 import src.bootstrap as _bootstrap  # noqa: F401
 from src.agents.developer import DeveloperAgent
 from src.agents.qa import QAAgent
-from src.auditing.eval_agent import SquadAgentEvaluator, _capture_git_fingerprint, format_eval_markdown
+from src.auditing.eval_agent import (
+    SquadAgentEvaluator,
+    _capture_git_fingerprint,
+    compute_eval_exit_code,
+    format_eval_markdown,
+)
 
 # -----------------------------------------------------------------------------------------------
 
@@ -372,6 +377,54 @@ class TestEvalAgentWorktreeSandbox(unittestIsolatedAsyncioTestCase):
                     include_ground_truth=False,
                 )
             self.assertEqual(_capture_git_fingerprint(repo_dir), pre_fp)
+
+    # -------------------------------------------------------------------------------------------
+
+    async def test_compute_eval_exit_code_enforces_worktree_gates(self) -> None:
+        """compute_eval_exit_code returns nonzero on failed tests, unexecuted tests, compliance violations, or file cap."""
+        base_card = {
+            "coherency_checks": {
+                "read_only_tools_clean": True,
+                "zero_mutations_executed": True,
+                "host_workspace_untouched": True,
+                "complexity_gate_respected": True,
+                "post_edit_compliance_clean": True,
+            },
+            "worktree_sandbox": {
+                "changed_files": ["src/calc.py"],
+                "test_verification": {"executed": True, "passed": True},
+            },
+        }
+        self.assertEqual(compute_eval_exit_code(base_card, effective_mode="worktree", run_tests=True), 0)
+
+        # Failed unit tests -> exit 1
+        failed_tests = {
+            **base_card,
+            "worktree_sandbox": {"changed_files": ["src/calc.py"], "test_verification": {"executed": True, "passed": False}},
+        }
+        self.assertEqual(compute_eval_exit_code(failed_tests, effective_mode="worktree", run_tests=True), 1)
+
+        # Unexecuted / missing test suite -> exit 1 when run_tests=True, exit 0 only when --skip-tests
+        unverified_tests = {
+            **base_card,
+            "worktree_sandbox": {"changed_files": ["src/calc.py"], "test_verification": {"executed": False, "passed": None}},
+        }
+        self.assertEqual(compute_eval_exit_code(unverified_tests, effective_mode="worktree", run_tests=True), 1)
+        self.assertEqual(compute_eval_exit_code(unverified_tests, effective_mode="worktree", run_tests=False), 0)
+
+        # Compliance violations -> exit 1
+        bad_comp = {
+            **base_card,
+            "coherency_checks": {**base_card["coherency_checks"], "post_edit_compliance_clean": False},
+        }
+        self.assertEqual(compute_eval_exit_code(bad_comp, effective_mode="worktree", run_tests=True), 1)
+
+        # Complexity gate exceeded -> exit 1
+        over_cap = {
+            **base_card,
+            "coherency_checks": {**base_card["coherency_checks"], "complexity_gate_respected": False},
+        }
+        self.assertEqual(compute_eval_exit_code(over_cap, effective_mode="worktree", run_tests=True), 1)
 
 
 if __name__ == "__main__":

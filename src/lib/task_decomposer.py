@@ -62,6 +62,20 @@ LANGUAGE_PATTERNS: typeDict[str, str] = {
     "sql": r"\b(\.sql|postgres|timescaledb|select|insert)\b",
 }
 
+FILE_EXT_TO_LANGUAGE: typeDict[str, str] = {
+    ".py": "python",
+    ".go": "go",
+    ".rs": "rust",
+    ".cpp": "cpp",
+    ".cc": "cpp",
+    ".hpp": "cpp",
+    ".h": "cpp",
+    ".c": "cpp",
+    ".sql": "sql",
+}
+
+DOC_OR_CONFIG_EXTS = (".md", ".yaml", ".yml", ".json")
+
 TIER_0_TO_2_SHARED_REPOS = (
     "05-Fleet-Operation",
     "safe-socket",
@@ -98,7 +112,7 @@ class TaskDecomposer:
         *,
         max_files_per_turn: int = 4,
         split_threshold: int = 4,
-        graph_impact_resolver: typeOptional[typeCallable[[str], int]] = None,
+        graph_impact_resolver: typeOptional[typeCallable[[str], typeOptional[int]]] = None,
     ) -> None:
         self.max_files_per_turn = max_files_per_turn
         self.split_threshold = split_threshold
@@ -111,6 +125,7 @@ class TaskDecomposer:
         *,
         detected_languages: typeList[str],
         detected_files: typeList[str],
+        detected_layers: typeList[str],
         blast_radius: str,
     ) -> typeList[str]:
         """Generates deterministic Zone-1 test and compliance commands for the task."""
@@ -124,10 +139,20 @@ class TaskDecomposer:
         if "cpp" in detected_languages:
             commands.append("ctest --test-dir build --output-on-failure")
 
-        target_hint = detected_files[0] if len(detected_files) == 1 else "<target_repo_or_file>"
-        commands.append(
-            f"python3 obsidian-brain/08-Squad-Agent/main.py validate-compliance {target_hint} --strict-imports --strict-lean"
-        )
+        has_markdown = any(f.lower().endswith(".md") for f in detected_files)
+        if has_markdown or (not detected_languages and "verification_and_docs" in detected_layers):
+            commands.append("python3 obsidian-brain/08-Squad-Agent/main.py ensure-frontmatter --check")
+
+        code_or_cfg_files = [f for f in detected_files if not f.lower().endswith(".md")]
+        if code_or_cfg_files or detected_languages or not has_markdown:
+            target_hint = (
+                code_or_cfg_files[0]
+                if len(code_or_cfg_files) == 1
+                else (detected_files[0] if len(detected_files) == 1 else "<target_repo_or_file>")
+            )
+            commands.append(
+                f"python3 obsidian-brain/08-Squad-Agent/main.py validate-compliance {target_hint} --strict-imports --strict-lean"
+            )
         if blast_radius == "HIGH":
             commands.append("./fleet.sh audit --fleet")
         return commands
@@ -161,10 +186,15 @@ class TaskDecomposer:
             if any(kw in lower_text for kw in keywords):
                 detected_layers.append(layer_name)
 
-        # 3. Detect programming languages involved
+        # 3. Detect programming languages involved (file extensions first, then keywords; no blind python fallback)
         detected_languages: typeList[str] = []
+        for f in detected_files:
+            fl = f.lower()
+            for ext, lang in FILE_EXT_TO_LANGUAGE.items():
+                if fl.endswith(ext) and lang not in detected_languages:
+                    detected_languages.append(lang)
         for lang, pattern in LANGUAGE_PATTERNS.items():
-            if reSearch(pattern, lower_text, reIGNORECASE):
+            if lang not in detected_languages and reSearch(pattern, lower_text, reIGNORECASE):
                 detected_languages.append(lang)
 
         # 4. Count distinct action verbs / clauses
@@ -184,10 +214,15 @@ class TaskDecomposer:
             if repo.lower() in lower_text or any(repo.lower() in f.lower() for f in detected_files)
         ]
         resolved_dependents: typeDict[str, int] = dict(inbound_dependents or {})
+        graph_verified = bool(inbound_dependents)
         if self.graph_impact_resolver is not None:
             for f in detected_files:
                 if f not in resolved_dependents:
-                    resolved_dependents[f] = int(self.graph_impact_resolver(f) or 0)
+                    raw_cnt = self.graph_impact_resolver(f)
+                    if raw_cnt is not None:
+                        resolved_dependents[f] = int(raw_cnt)
+                        graph_verified = True
+        graph_impact_status = "verified" if graph_verified else "heuristic_only"
         high_impact_targets = [f for f, cnt in resolved_dependents.items() if cnt >= 3]
 
         if is_fleet_wide or shared_repos_touched or high_impact_targets:
@@ -222,8 +257,13 @@ class TaskDecomposer:
             or blast_radius == "HIGH"
         )
 
-        effective_layers = detected_layers or ["core_engine"]
-        effective_languages = detected_languages or ["python"]
+        is_docs_or_config_only = (
+            bool(detected_files)
+            and all(f.lower().endswith(DOC_OR_CONFIG_EXTS) for f in detected_files)
+            and not detected_languages
+        )
+        effective_layers = detected_layers or (["verification_and_docs"] if is_docs_or_config_only else ["core_engine"])
+        effective_languages = list(detected_languages)
 
         if is_fleet_wide or shared_repos_touched:
             recommended_mode = "Mode 3 (Fleet-Commander)"
@@ -239,6 +279,7 @@ class TaskDecomposer:
         verification_contract = self._build_verification_contract(
             detected_languages=effective_languages,
             detected_files=detected_files,
+            detected_layers=effective_layers,
             blast_radius=blast_radius,
         )
 
@@ -247,6 +288,7 @@ class TaskDecomposer:
             "classification": "MULTI_STEP_REQUIRED" if requires_split else "ATOMIC",
             "requires_split": requires_split,
             "blast_radius": blast_radius,
+            "graph_impact_status": graph_impact_status,
             "recommended_mode": recommended_mode,
             "shared_repos_touched": shared_repos_touched,
             "high_impact_targets": high_impact_targets,
@@ -360,12 +402,13 @@ class TaskDecomposer:
     ) -> str:
         """Formats the decomposition result as an actionable markdown directive for the LLM context."""
         plan = self.decompose_request(prompt, inbound_dependents=inbound_dependents)
+        langs_label = ", ".join(plan["detected_languages"]) if plan["detected_languages"] else "docs/config (none)"
         lines = [
             f"### 🧭 Complexity Gate Assessment: `{plan['classification']}` (Score: {plan['complexity_score']}/10)",
             f"- **Recommended Mode**: `{plan['recommended_mode']}`",
-            f"- **Blast Radius**: `{plan['blast_radius']}`",
+            f"- **Blast Radius**: `{plan['blast_radius']}` (`graph_impact_status={plan['graph_impact_status']}`)",
             f"- **Detected Layers**: `{', '.join(plan['detected_layers'])}`",
-            f"- **Detected Languages**: `{', '.join(plan['detected_languages'])}`",
+            f"- **Detected Languages**: `{langs_label}`",
         ]
         if plan["shared_repos_touched"]:
             lines.append(f"- **Tier 0-2 Shared Libraries**: `{', '.join(plan['shared_repos_touched'])}`")

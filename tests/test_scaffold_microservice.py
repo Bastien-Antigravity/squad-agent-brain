@@ -82,6 +82,10 @@ class TestScaffoldUnits(unittest.TestCase):
         self.assertIn(f'BootstrapService("{name}")', main_content)
         self.assertIn(f'GetListenAddr("test_go_service")', main_content)
         self.assertIn("ESSENTIAL PROCESS", main_content)
+        self.assertIn("if err := toolbox_spec.PublishWithLifecycle(", main_content)
+        self.assertIn("fatalErrCh := make(chan error, 2)", main_content)
+        self.assertIn("lm.Wait(waitCtx)", main_content)
+        self.assertNotIn("appLogger.Critical(\"Service worker failed: %v\", err)\n\t\t\tos.Exit(1)", main_content)
 
         controller_go = self.test_dir / "src/core/controller.go"
         self.assertTrue(controller_go.exists(), "src/core/controller.go must exist")
@@ -156,6 +160,12 @@ class TestScaffoldUnits(unittest.TestCase):
         self.assertIn("microservice_toolbox.config.loader", main_content)
         self.assertIn(f'unilogUniLog(app_name="{name}"', main_content)
         self.assertIn("build_service_contracts", main_content)
+        self.assertIn("lifecycleNewManagerWithLogger(logger)", main_content)
+        self.assertIn('lm.register("StopService", controller.stop)', main_content)
+        self.assertIn("lm=lm,", main_content)
+        self.assertIn("lifespan=lifespan", main_content)
+        self.assertIn("lm.execute_cleanups()", main_content)
+        self.assertNotIn("lm=None", main_content)
 
         contracts_py = self.test_dir / "src/rest/contracts.py"
         rest_py = self.test_dir / "src/rest/rest_handler.py"

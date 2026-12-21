@@ -48,6 +48,7 @@ bootstrap_microservice(__file__, app_name="squad_agent_fleet_audit")
 from lib.orchestration_lib import resolve_vault_and_workspace
 from src.auditing.audit_architecture import run_architecture_audit
 from src.auditing.audit_dead_code import load_fleet_code_repos, run_dead_code_audit
+from src.auditing.audit_secret_leakage import SecretLeakAuditor
 from src.auditing.audit_toolbox import run_toolbox_audit
 from src.auditing.debloat_audit import (
     get_default_baseline_path,
@@ -144,6 +145,40 @@ def _run_debloat_gate(
 # -----------------------------------------------------------------------------------------------
 
 
+def _run_secret_leak_gate(
+    *,
+    workspace_root: pathPath,
+    repo_paths: typeList[pathPath],
+    is_fleet: bool,
+) -> typeDict[str, typeAny]:
+    """Runs SecretLeakAuditor across target repositories and fleet YAML/JSON configs."""
+    auditor = SecretLeakAuditor(workspace_root=workspace_root)
+    known_secrets = auditor.extract_known_secrets()
+    violations: typeList[typeDict[str, typeAny]] = []
+    for rp in repo_paths:
+        violations.extend(
+            auditor.audit_source_secrets(
+                repo_path=rp,
+                staged_only=False,
+                known_secrets=known_secrets,
+            )
+        )
+    repo_names = {rp.name for rp in repo_paths}
+    if is_fleet or "docker-deployment" in repo_names or "config-server" in repo_names:
+        violations.extend(auditor.audit_config_files())
+    return {
+        "status": "pass" if len(violations) == 0 else "fail",
+        "repos_audited": len(repo_paths),
+        "total_errors": len(violations),
+        "total_advisories": 0,
+        "errors": violations,
+        "advisories": [],
+    }
+
+
+# -----------------------------------------------------------------------------------------------
+
+
 def run_fleet_audit(
     *,
     target: typeOptional[pathPath] = None,
@@ -176,6 +211,11 @@ def run_fleet_audit(
     )
     architecture_res = run_architecture_audit(target=target, is_fleet=is_fleet)
     toolbox_res = run_toolbox_audit(target=target, is_fleet=is_fleet)
+    secret_res = _run_secret_leak_gate(
+        workspace_root=workspace_root,
+        repo_paths=repo_paths,
+        is_fleet=is_fleet,
+    )
 
     gates = {
         "compliance": compliance_res,
@@ -183,6 +223,7 @@ def run_fleet_audit(
         "debloat": debloat_res,
         "architecture": architecture_res,
         "toolbox": toolbox_res,
+        "secret_leakage": secret_res,
     }
     total_errors = sum(int(g.get("total_errors", 0)) for g in gates.values())
     total_advisories = sum(int(g.get("total_advisories", 0)) for g in gates.values())
@@ -269,6 +310,7 @@ def main() -> None:
         ("debloat", "3. Debloat Sentinel (debloat-audit)"),
         ("architecture", "4. Big-Picture Architecture (audit-architecture)"),
         ("toolbox", "5. Microservice-Toolbox Governance (audit-toolbox)"),
+        ("secret_leakage", "6. Secret & Credential Hygiene (audit-secret-leakage)"),
     )
     for key, label in gate_labels:
         gdata = report["gates"][key]

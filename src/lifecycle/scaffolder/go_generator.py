@@ -121,8 +121,8 @@ func main() {{
 		return ctrl.Stop(context.Background())
 	}})
 
-	// 5. Register OpenMFE Specification + Exchange Contracts (Non-blocking background loop)
-	_ = toolbox_spec.PublishWithLifecycle(appConfig, appLogger, lm, "{cap_name}", toolbox_spec.ServiceSpec{{
+	// 5. Register OpenMFE Specification + Exchange Contracts (Fail-fast cold-path validation)
+	if err := toolbox_spec.PublishWithLifecycle(appConfig, appLogger, lm, "{cap_name}", toolbox_spec.ServiceSpec{{
 		Name:        "{name}",
 		Tag:         "{name}-mfe",
 		URL:         fmt.Sprintf("http://%s/static/js/mfe-loader.js", toolbox_spec.DisplayAddress(addr)),
@@ -136,23 +136,40 @@ func main() {{
 		Framing:     fmt.Sprintf("Port %d REST", toolbox_spec.ResolveContractPort(addr)),
 		DocLink:     "{resolved_brain}/06-Microservices/{name}.md",
 		Contracts:   rest.BuildServiceContracts(addr),
-	}})
+	}}); err != nil {{
+		appLogger.Critical("Failed to publish OpenMFE service specification for '{name}': %v", err)
+		lm.ExecuteCleanups()
+		appLogger.Close()
+		os.Exit(1)
+	}}
 
-	// 6. Start Service Worker Loop & HTTP/OpenMFE Server
+	// 6. Start Service Worker Loop & HTTP/OpenMFE Server with Coordinated Fatal Error Propagation
+	waitCtx, cancelWait := context.WithCancel(context.Background())
+	defer cancelWait()
+	fatalErrCh := make(chan error, 2)
+
 	go func() {{
 		if err := ctrl.Start(addr); err != nil {{
-			appLogger.Critical("Service worker failed: %v", err)
-			os.Exit(1)
+			fatalErrCh <- fmt.Errorf("service worker failed: %w", err)
+			cancelWait()
 		}}
 	}}()
 	go func() {{
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {{
-			appLogger.Error("HTTP OpenMFE server error: %v", err)
+			fatalErrCh <- fmt.Errorf("HTTP OpenMFE server failed: %w", err)
+			cancelWait()
 		}}
 	}}()
 
-	// 7. Await OS Signals for Graceful Termination
-	lm.Wait(context.Background())
+	// 7. Await OS Signals or Runtime Fatal Error for Orderly LIFO Termination
+	lm.Wait(waitCtx)
+	select {{
+	case fatalErr := <-fatalErrCh:
+		appLogger.Critical("Service terminated due to fatal runtime error: %v", fatalErr)
+		appLogger.Close()
+		os.Exit(1)
+	default:
+	}}
 }}
 """
     create_file(target_dir / f"cmd/{name}/main.go", main_go, dry_run)

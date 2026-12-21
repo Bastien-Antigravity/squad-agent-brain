@@ -31,7 +31,7 @@ from subprocess import CalledProcessError as subprocessCalledProcessError, run a
 from sys import executable as sysExecutable, exit as sysExit
 from typing import Dict as typeDict, List as typeList, Optional as typeOptional, Tuple as typeTuple, Union as typeUnion
 
-from lib.orchestration_lib import setup_terminal, get_logger, resolve_vault_and_workspace, resolve_active_workspaces
+from lib.orchestration_lib import get_config, get_logger, resolve_active_workspaces, resolve_vault_and_workspace, setup_terminal
 from src.fleet.dependency_sync import (
     collect_upstream_develop_shas,
     find_repo_manifests,
@@ -895,8 +895,15 @@ def main() -> None:
     vault_root, workspace_root = resolve_vault_and_workspace(__file__)
     base_dir = str(workspace_root)
 
+    app_cfg = None
+    try:
+        app_cfg = get_config()
+    except Exception as cfg_err:
+        get_logger("FleetCommander").warning(f"FleetCommander : Proceeding without AppConfig ({cfg_err})")
+
     commander = FleetCommander(
         base_dir,
+        config=app_cfg,
         dry_run=args.dry_run,
         target_repo=args.repo,
         is_fleet=args.fleet,

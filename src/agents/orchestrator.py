@@ -68,8 +68,54 @@ class OrchestratorAgent(BaseAgent):
             event_bus=event_bus,
             target_brain_id=target_brain_id,
         )
-        self.decomposer = TaskDecomposer(max_files_per_turn=4, split_threshold=4)
+        self.decomposer = TaskDecomposer(
+            max_files_per_turn=4,
+            split_threshold=4,
+            graph_impact_resolver=self._query_code_graph_inbound_count,
+        )
         self.tools = self.tools + [record_strategic_milestone, evaluate_and_split_task]
+
+    # -----------------------------------------------------------------------------------------------
+
+    def _query_code_graph_inbound_count(self, rel_or_name: str) -> typeOptional[int]:
+        """Queries PostgreSQL 09-RAG-Engine codebase graph for distinct inbound consumers of a file."""
+        if self.pool is None or not rel_or_name:
+            return None
+        clean_path = rel_or_name.replace("\\", "/").lstrip("./")
+        active_brain = (
+            (self.current_task_context or {}).get("target_brain_id")
+            or self.target_brain_id
+            or "obsidian-brain"
+        )
+        conn = None
+        try:
+            conn = self.pool.getconn()
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT COUNT(DISTINCT e.source)
+                    FROM "09-RAG-Engine".codebase_edges e
+                    JOIN "09-RAG-Engine".codebase_nodes n
+                      ON e.target = n.id AND e.brain_id = n.brain_id
+                    WHERE n.brain_id = %s
+                      AND (n.file = %s OR n.file LIKE %s)
+                      AND e.type IN ('imports', 'calls')
+                    """,
+                    (active_brain, clean_path, f"%/{clean_path}"),
+                )
+                row = cursor.fetchone()
+            return int(row[0]) if row and row[0] is not None else 0
+        except Exception as err:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception as rb_err:
+                    self.logger.debug(f"{self.Name} : Graph impact rollback notice: {rb_err}")
+            self.logger.debug(f"{self.Name} : Code-graph impact lookup unavailable for '{clean_path}': {err}")
+            return None
+        finally:
+            if conn is not None:
+                self.pool.putconn(conn)
 
     # -----------------------------------------------------------------------------------------------
 
