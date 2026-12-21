@@ -93,6 +93,7 @@ CANONICAL_TOOLBOX_REMINDERS: typeList[str] = [
     "Safe-by-Design Concurrency: NEVER wrap Go `atomic.*` in `sync.Mutex`, NEVER use `asyncio.Lock` without an inner `await`, and NEVER write `os.path.exists()` before `open()` (TOCTOU).",
     "Strong Task References: Store every `asyncio.create_task()` / `loop.create_task()` in a strong reference set (`register_background_task`).",
     "Obsidian Alignment: Bind core controllers and interfaces with `@obsidian [[Doc-Title]]` and keep `03-Tech-Stack/` blueprints synchronized.",
+    "Proportional Simplicity: Prefer flat, direct implementations; NEVER introduce single-caller interfaces, pass-through wrapper classes, or speculative config knobs without >=2 real consumers or a boundary contract.",
 ]
 
 # -----------------------------------------------------------------------------------------------
@@ -283,10 +284,19 @@ class TaskDecomposer:
             blast_radius=blast_radius,
         )
 
+        requires_senior_review = (
+            not is_docs_or_config_only
+            and (
+                blast_radius == "HIGH"
+                or recommended_mode in ("Mode 1 (Spec-First)", "Mode 3 (Fleet-Commander)")
+            )
+        )
+
         return {
             "complexity_score": score,
             "classification": "MULTI_STEP_REQUIRED" if requires_split else "ATOMIC",
             "requires_split": requires_split,
+            "requires_senior_review": requires_senior_review,
             "blast_radius": blast_radius,
             "graph_impact_status": graph_impact_status,
             "recommended_mode": recommended_mode,
@@ -403,10 +413,16 @@ class TaskDecomposer:
         """Formats the decomposition result as an actionable markdown directive for the LLM context."""
         plan = self.decompose_request(prompt, inbound_dependents=inbound_dependents)
         langs_label = ", ".join(plan["detected_languages"]) if plan["detected_languages"] else "docs/config (none)"
+        review_label = (
+            "Required (high-blast / contract gate)"
+            if plan["requires_senior_review"]
+            else "Skipped (proportional Mode 4 fast-track)"
+        )
         lines = [
             f"### 🧭 Complexity Gate Assessment: `{plan['classification']}` (Score: {plan['complexity_score']}/10)",
             f"- **Recommended Mode**: `{plan['recommended_mode']}`",
             f"- **Blast Radius**: `{plan['blast_radius']}` (`graph_impact_status={plan['graph_impact_status']}`)",
+            f"- **Post-Diff Review (DebloatSentinel)**: {review_label}",
             f"- **Detected Layers**: `{', '.join(plan['detected_layers'])}`",
             f"- **Detected Languages**: `{langs_label}`",
         ]

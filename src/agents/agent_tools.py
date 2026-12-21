@@ -68,6 +68,52 @@ def read_workspace_file(path: str, fold_bodies: bool = False) -> str:
 # -----------------------------------------------------------------------------------------------
 
 
+def get_git_diff(path: str = ".", staged: bool = False, base_ref: str = "") -> str:
+    """
+    Inspects read-only git status and unified diff for a repository or file path inside the active workspace.
+
+    Args:
+        path: Relative directory or file path inside the active workspace (default '.').
+        staged: If True, inspect staged index changes (`git diff --staged`).
+        base_ref: Optional base Git ref (e.g. 'HEAD~1' or 'origin/develop') to diff against.
+    """
+    return ""
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def query_code_graph(target: str, mode: str = "dependencies", brain_id: str = "") -> str:
+    """
+    Queries the 09-RAG-Engine AST codebase graph for inbound/outbound file dependencies
+    (`mode='dependencies'`) or cross-repository symbol definitions (`mode='symbols'`).
+
+    Args:
+        target: Workspace-relative file path (for 'dependencies') or symbol name query (for 'symbols').
+        mode: Lookup mode — 'dependencies' (default) or 'symbols'.
+        brain_id: Optional target brain partition filter (defaults to active brain).
+    """
+    return ""
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def search_workspace_code(pattern: str, path: str = ".", file_glob: str = "") -> str:
+    """
+    Performs a read-only regex or keyword search across workspace source files, returning file:line matches.
+
+    Args:
+        pattern: Case-insensitive keyword or regex pattern to search for.
+        path: Relative directory or file path inside the active workspace (default '.').
+        file_glob: Optional filename glob filter (e.g. '*.go' or '*.py').
+    """
+    return ""
+
+
+# -----------------------------------------------------------------------------------------------
+
+
 def edit_workspace_file(path: str, target: str, replacement: str) -> str:
     """
     Replaces an exact contiguous string block inside an existing file in the active workspace.

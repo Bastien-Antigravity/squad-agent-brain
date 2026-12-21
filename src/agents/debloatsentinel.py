@@ -3,13 +3,14 @@
 
 """
 ESSENTIAL PROCESS:
-DebloatSentinel agent daemon specialized in identifying over-engineering,
-redundant checks, useless synchronization, and simplifying source code.
+DebloatSentinel agent daemon serving as the Squad's strictly read-only post-diff senior code
+and simplicity reviewer, combining mechanical AST bloat auditing with graph-backed diff review.
 
 DATA FLOW:
-1. Inherits BaseAgent initialization with role-specific prompt and event bus.
-2. Registers specialized tools for mechanical AST auditing and simplification proposals.
-3. Coordinates with Developer, PatternSentinel, and QA agents.
+1. Inherits BaseAgent read-only tools (get_git_diff, query_code_graph, search_workspace_code,
+   query_rag_engine, list_workspace_files, read_workspace_file).
+2. Registers specialized read-only tools for mechanical AST bloat auditing and simplification analysis.
+3. Emits evidence-backed findings or explicit LGTM verdicts to Developer, Orchestrator, and QA.
 
 KEY PARAMETERS:
 - config: Application configuration singleton.
@@ -25,7 +26,7 @@ from src.interfaces import SquadEventBus
 from src.auditing.debloat_audit import run_debloat_audit, generate_safe_by_design_markdown
 from src.lib.orchestration_lib import resolve_vault_and_workspace
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 def audit_codebase_bloat(path: str) -> str:
     """
@@ -38,7 +39,7 @@ def audit_codebase_bloat(path: str) -> str:
     """
     return ""
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 def generate_safe_by_design_spec(path: str, output_path: str = "") -> str:
     """
@@ -52,7 +53,7 @@ def generate_safe_by_design_spec(path: str, output_path: str = "") -> str:
     """
     return ""
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 def propose_code_simplification(file_path: str, issue_description: str) -> str:
     """
@@ -65,12 +66,12 @@ def propose_code_simplification(file_path: str, issue_description: str) -> str:
     """
     return ""
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 class DebloatSentinelAgent(BaseAgent):
     """
-    DebloatSentinel agent daemon. Specialised in rooting out mechanical
-    and cognitive over-engineering across polyglot microservices.
+    Read-only DebloatSentinel agent daemon. Performs post-diff code, reliability, reuse,
+    and simplicity reviews across polyglot microservices without mutating source files.
     """
     def __init__(self, *, config: typeAny, logger: typeAny, pg_pool: typeAny, event_bus: SquadEventBus):
         super().__init__(

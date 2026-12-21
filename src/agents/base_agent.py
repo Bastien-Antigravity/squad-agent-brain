@@ -49,12 +49,20 @@ from .agent_tools import (
     _fold_python_code,
     edit_workspace_file,
     execute_shell_command,
+    get_git_diff,
     list_workspace_files,
+    query_code_graph,
     query_rag_engine,
     read_workspace_file,
+    search_workspace_code,
     write_workspace_file,
 )
 from .mock_responder import run_mock_think_and_respond
+from .readonly_review_tools import (
+    execute_get_git_diff,
+    execute_query_code_graph,
+    execute_search_workspace_code,
+)
 from .workspace_discovery import (
     _BLOCKED_WORKSPACE_ROOTS,
     _PROTECTED_SANDBOX_FILENAMES,
@@ -243,12 +251,22 @@ class BaseAgent:
         self.sandbox_env: typeOptional[typeDict[str, str]] = None
 
         if self.read_only:
-            self.tools = [query_rag_engine, list_workspace_files, read_workspace_file]
+            self.tools = [
+                query_rag_engine,
+                query_code_graph,
+                list_workspace_files,
+                read_workspace_file,
+                search_workspace_code,
+                get_git_diff,
+            ]
         else:
             self.tools = [
                 query_rag_engine,
+                query_code_graph,
                 list_workspace_files,
                 read_workspace_file,
+                search_workspace_code,
+                get_git_diff,
                 edit_workspace_file,
                 write_workspace_file,
                 execute_shell_command,
@@ -338,8 +356,11 @@ class BaseAgent:
         existing_names = {getattr(t, "__name__", "") for t in self.tools}
         for core_tool in (
             query_rag_engine,
+            query_code_graph,
             list_workspace_files,
             read_workspace_file,
+            search_workspace_code,
+            get_git_diff,
             edit_workspace_file,
             write_workspace_file,
             execute_shell_command,
@@ -1121,6 +1142,52 @@ class BaseAgent:
                 return f"No architectural context found in RAG engine for brain '{target_brain}'."
             formatted = [f"Context turn:\n{doc.get('content', '')}" for doc in results]
             return "\n\n---\n\n".join(formatted)
+
+        elif name == "get_git_diff":
+            try:
+                active_workspace_root = self._resolve_guarded_workspace_root()
+            except PermissionError as guard_err:
+                return f"Error: {guard_err}"
+            return await asyncioToThread(
+                execute_get_git_diff,
+                active_workspace_root=active_workspace_root,
+                path_arg=str(args.get("path", ".") or "."),
+                staged=bool(args.get("staged", False)),
+                base_ref=str(args.get("base_ref", "") or ""),
+                max_chars=_MAX_TOOL_OUTPUT_CHARS,
+            )
+
+        elif name == "query_code_graph":
+            ctx = self.current_task_context or {}
+            target_brain = (
+                args.get("brain_id")
+                or ctx.get("target_brain_id")
+                or self.current_source_brain
+                or self.target_brain_id
+            )
+            return await asyncioToThread(
+                execute_query_code_graph,
+                config=self.config,
+                logger=self.logger,
+                target=str(args.get("target", "") or ""),
+                mode=str(args.get("mode", "dependencies") or "dependencies"),
+                brain_id=str(target_brain or ""),
+            )
+
+        elif name == "search_workspace_code":
+            try:
+                active_workspace_root = self._resolve_guarded_workspace_root()
+            except PermissionError as guard_err:
+                return f"Error: {guard_err}"
+            return await asyncioToThread(
+                execute_search_workspace_code,
+                active_workspace_root=active_workspace_root,
+                pattern=str(args.get("pattern", "") or ""),
+                path_arg=str(args.get("path", ".") or "."),
+                file_glob=str(args.get("file_glob", "") or ""),
+                excluded_dirs=_LIST_EXCLUDED_DIRS,
+                max_chars=_MAX_TOOL_OUTPUT_CHARS,
+            )
 
         elif name == "list_workspace_files":
             path_arg = str(args.get("path", ".") or ".").strip()

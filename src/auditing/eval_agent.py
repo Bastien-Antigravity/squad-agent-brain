@@ -31,7 +31,7 @@ from argparse import ArgumentParser as argparseArgumentParser
 from asyncio import run as asyncioRun
 from importlib import import_module as importlibImportModule
 from json import dumps as jsonDumps
-from os import environ as osEnviron, pathsep as osPathsep
+from os import environ as osEnviron
 from pathlib import Path as pathPath
 from shutil import rmtree as shutilRmtree, which as shutilWhich
 from subprocess import TimeoutExpired as subprocessTimeoutExpired, run as subprocessRun
@@ -45,7 +45,13 @@ from src.auditing.debloat_audit import run_debloat_audit
 from src.auditing.validate_compliance import ComplianceAuditor
 from src.core.agent_dispatcher import ROLE_MAP, get_role_prompt_path
 from src.interfaces import SquadEventBus
-from src.lib.orchestration_lib import get_config, get_logger, resolve_vault_and_workspace
+from src.lib.orchestration_lib import (
+    get_config,
+    get_logger,
+    resolve_host_toolchain_path,
+    resolve_vault_and_workspace,
+    verify_go_mod_toolchain,
+)
 
 # -----------------------------------------------------------------------------------------------
 
@@ -157,17 +163,7 @@ def _build_isolated_sandbox_env(*, sandbox_base: pathPath) -> typeDict[str, str]
         if val:
             env[key] = val
 
-    path_entries = [p for p in env.get("PATH", "").split(osPathsep) if p]
-    for extra_bin in (
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        str(pathPath.home() / ".cargo" / "bin"),
-        str(pathPath.home() / "go" / "bin"),
-        "/usr/local/go/bin",
-    ):
-        if extra_bin not in path_entries and pathPath(extra_bin).is_dir():
-            path_entries.append(extra_bin)
-    env["PATH"] = osPathsep.join(path_entries)
+    env["PATH"] = resolve_host_toolchain_path(env.get("PATH", ""))
 
     env.update({
         "HOME": str(home_dir),
@@ -236,8 +232,21 @@ def _run_worktree_verification_tests(
     pytest_bin = shutilWhich("pytest", path=sandbox_env.get("PATH"))
     py_bin = shutilWhich("python3", path=sandbox_env.get("PATH"))
 
-    if (sandbox_target_dir / "go.mod").is_file() and go_bin:
-        cmd = [go_bin, "test", "-count=1", "./..."]
+    if (sandbox_target_dir / "go.mod").is_file():
+        go_ok, go_msg = verify_go_mod_toolchain(
+            sandbox_target_dir / "go.mod",
+            path_env=sandbox_env.get("PATH", ""),
+        )
+        if not go_ok:
+            return {
+                "executed": False,
+                "passed": False,
+                "exit_code": 1,
+                "command": "go version",
+                "output": go_msg,
+            }
+        resolved_go = go_bin or shutilWhich("go", path=resolve_host_toolchain_path(sandbox_env.get("PATH", "")))
+        cmd = [resolved_go, "test", "-count=1", "./..."]
     elif (sandbox_target_dir / "Cargo.toml").is_file() and cargo_bin:
         cmd = [cargo_bin, "test"]
     elif (sandbox_target_dir / "tests").is_dir() and pytest_bin:

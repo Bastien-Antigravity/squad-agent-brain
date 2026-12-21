@@ -17,12 +17,16 @@ KEY PARAMETERS:
 - SQUAD_DIR: Root directory of 08-Squad-Agent.
 """
 
+from json import dumps as jsonDumps
 from pathlib import Path as pathPath
+from subprocess import run as subprocessRun
 from sys import path as sysPath
 from tempfile import TemporaryDirectory as tempfileTemporaryDirectory
 from types import SimpleNamespace as typesSimpleNamespace
 from unittest import IsolatedAsyncioTestCase as unittestIsolatedAsyncioTestCase, main as unittestMain
-from unittest.mock import MagicMock as mockMagicMock
+from unittest.mock import MagicMock as mockMagicMock, patch as mockPatch
+
+from microservice_toolbox.trace import set_mission_id as toolboxSetMissionID
 
 SQUAD_DIR = pathPath(__file__).resolve().parent.parent
 TOOLBOX_PY_DIR = SQUAD_DIR.parent.parent / "microservice-toolbox" / "python"
@@ -112,7 +116,11 @@ class TestEvalAgentAndReadOnlyGuardrails(unittestIsolatedAsyncioTestCase):
             tool_names = [t.__name__ for t in ro_agent._get_effective_tools()]
             self.assertIn("list_workspace_files", tool_names)
             self.assertIn("read_workspace_file", tool_names)
+            self.assertIn("get_git_diff", tool_names)
+            self.assertIn("query_code_graph", tool_names)
+            self.assertIn("search_workspace_code", tool_names)
             self.assertNotIn("write_workspace_file", tool_names)
+            self.assertNotIn("edit_workspace_file", tool_names)
             self.assertNotIn("execute_shell_command", tool_names)
             self.assertNotIn("generate_safe_by_design_spec", tool_names)
 
@@ -292,6 +300,95 @@ class TestEvalAgentAndReadOnlyGuardrails(unittestIsolatedAsyncioTestCase):
             self.assertEqual(go_agent.role_name, "gospecialist")
             self.assertTrue(go_agent.read_only)
             self.assertNotIn("write_workspace_file", [t.__name__ for t in go_agent._get_effective_tools()])
+
+    # -------------------------------------------------------------------------------------------
+
+    async def test_readonly_review_tools_diff_search_and_code_graph(self) -> None:
+        """Read-only roles can inspect git diff, search workspace code, and query RAG code graph safely."""
+        with tempfileTemporaryDirectory() as tmpdir:
+            ws = pathPath(tmpdir).resolve()
+            repo = ws / "demo-service"
+            repo.mkdir(parents=True)
+            subprocessRun(["git", "init"], cwd=str(repo), capture_output=True, text=True, check=True)
+            subprocessRun(["git", "config", "user.email", "ci@test.local"], cwd=str(repo), capture_output=True, text=True, check=True)
+            subprocessRun(["git", "config", "user.name", "CI"], cwd=str(repo), capture_output=True, text=True, check=True)
+
+            target_py = repo / "worker.py"
+            target_py.write_text("def handle_event(x):\n    return x + 1\n", encoding="utf-8")
+            subprocessRun(["git", "add", "worker.py"], cwd=str(repo), capture_output=True, text=True, check=True)
+            subprocessRun(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, text=True, check=True)
+
+            # Mutate file to create an unstaged diff
+            target_py.write_text("def handle_event(x):\n    return x + 2\n", encoding="utf-8")
+
+            cfg = _make_test_config()
+            cfg.get_rest_addr.return_value = "127.0.0.1:18093"
+            logger = mockMagicMock()
+            bus = SquadAgentEvaluator(config=cfg, logger=logger, workspace_root=ws)
+            deb = DebloatSentinelAgent(config=cfg, logger=logger, pg_pool=None, event_bus=bus)
+            deb.domain_workspace_root = ws
+
+            # 1. get_git_diff returns actual diff and rejects traversal & option injection
+            diff_out = await deb.execute_tool("get_git_diff", {"path": "demo-service"})
+            self.assertIn("-    return x + 1", diff_out)
+            self.assertIn("+    return x + 2", diff_out)
+
+            trav_diff = await deb.execute_tool("get_git_diff", {"path": "../../etc"})
+            self.assertIn("Access denied", trav_diff)
+
+            inj_diff = await deb.execute_tool(
+                "get_git_diff",
+                {"path": "demo-service", "base_ref": "--output=/tmp/evil"},
+            )
+            self.assertIn("Invalid base_ref", inj_diff)
+
+            # 2. search_workspace_code finds pattern and blocks traversal
+            search_out = await deb.execute_tool(
+                "search_workspace_code",
+                {"pattern": "handle_event", "path": "demo-service", "file_glob": "*.py"},
+            )
+            self.assertIn("demo-service/worker.py:1:", search_out)
+
+            trav_search = await deb.execute_tool(
+                "search_workspace_code",
+                {"pattern": "root", "path": "../../etc"},
+            )
+            self.assertIn("Access denied", trav_search)
+
+            # 3. query_code_graph calls RAG REST with X-Bastien-Mission-ID and formats inbound/outbound
+            captured_reqs = []
+
+            def _fake_urlopen(req, timeout=5.0):
+                captured_reqs.append(req)
+                mock_resp = mockMagicMock()
+                mock_resp.read.return_value = jsonDumps({
+                    "success": True,
+                    "file": "demo-service/worker.py",
+                    "inbound": [{"source": "file:demo-service/main.py", "target": "symbol:demo:worker.py:handle_event", "type": "calls"}],
+                    "outbound": [{"source": "file:demo-service/worker.py", "target": "file:microservice-toolbox/go/pkg/spec/spec.go", "type": "imports"}],
+                }).encode("utf-8")
+                ctx_mgr = mockMagicMock()
+                ctx_mgr.__enter__.return_value = mock_resp
+                ctx_mgr.__exit__.return_value = False
+                return ctx_mgr
+
+            try:
+                toolboxSetMissionID("M-REVIEW-42")
+                with mockPatch("src.agents.readonly_review_tools.urllibUrlopen", side_effect=_fake_urlopen):
+                    graph_out = await deb.execute_tool(
+                        "query_code_graph",
+                        {"target": "demo-service/worker.py", "mode": "dependencies"},
+                    )
+            finally:
+                toolboxSetMissionID("")
+
+            self.assertEqual(len(captured_reqs), 1)
+            sent_headers = {k.lower(): v for k, v in captured_reqs[0].header_items()}
+            self.assertEqual(sent_headers.get("x-bastien-mission-id"), "M-REVIEW-42")
+            self.assertIn("/api/v1/code/dependencies", captured_reqs[0].full_url)
+            self.assertIn("Inbound Consumers (1):", graph_out)
+            self.assertIn("file:demo-service/main.py", graph_out)
+            self.assertIn("Outbound Dependencies (1):", graph_out)
 
 
 if __name__ == "__main__":

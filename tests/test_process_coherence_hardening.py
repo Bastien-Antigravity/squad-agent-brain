@@ -245,6 +245,7 @@ def test_task_decomposer_proportional_mode_and_blast_radius() -> None:
     assert local_res["classification"] == "ATOMIC"
     assert local_res["blast_radius"] == "LOCAL"
     assert local_res["recommended_mode"] == "Mode 4 (Direct-Action)"
+    assert local_res["requires_senior_review"] is False
     assert "pytest -q" in local_res["verification_contract"]
 
     verbose_spec = "Fix race in processor.py. " + ("Acceptance criteria detail for edge case. " * 25)
@@ -252,10 +253,12 @@ def test_task_decomposer_proportional_mode_and_blast_radius() -> None:
     verbose_res = decomposer.evaluate_complexity(verbose_spec)
     assert verbose_res["classification"] == "ATOMIC"
     assert verbose_res["blast_radius"] == "LOCAL"
+    assert verbose_res["requires_senior_review"] is False
 
     shared_lib_res = decomposer.evaluate_complexity("Update framing in safe-socket/safe_socket.go")
     assert shared_lib_res["blast_radius"] == "HIGH"
     assert shared_lib_res["requires_split"] is True
+    assert shared_lib_res["requires_senior_review"] is True
     assert shared_lib_res["recommended_mode"] == "Mode 3 (Fleet-Commander)"
     assert "GOWORK=off go test -v -race ./..." in shared_lib_res["verification_contract"]
     assert "./fleet.sh audit --fleet" in shared_lib_res["verification_contract"]
@@ -267,12 +270,19 @@ def test_task_decomposer_proportional_mode_and_blast_radius() -> None:
     assert fanout_res["blast_radius"] == "HIGH"
     assert "internal/core.py" in fanout_res["high_impact_targets"]
     assert fanout_res["requires_split"] is True
+    assert fanout_res["requires_senior_review"] is True
     assert fanout_res["graph_impact_status"] == "verified"
 
-    # Markdown/YAML-only changes must not emit spurious pytest -q commands
+    # Mode 1 contract/DB change requires post-diff DebloatSentinel review
+    contract_res = decomposer.evaluate_complexity("Update protobuf contract and postgres schema in src/service.py")
+    assert contract_res["recommended_mode"] == "Mode 1 (Spec-First)"
+    assert contract_res["requires_senior_review"] is True
+
+    # Markdown/YAML-only changes must not emit spurious pytest -q commands and skip senior review
     docs_res = decomposer.evaluate_complexity("Update documentation in docs/README.md and config/native.yaml")
     assert "pytest -q" not in docs_res["verification_contract"]
     assert "python3 obsidian-brain/08-Squad-Agent/main.py ensure-frontmatter --check" in docs_res["verification_contract"]
+    assert docs_res["requires_senior_review"] is False
     assert docs_res["graph_impact_status"] == "heuristic_only"
 
     # OrchestratorAgent connects TaskDecomposer directly to PostgreSQL codebase graph when pg_pool is provided

@@ -19,7 +19,7 @@ KEY PARAMETERS:
 
 from typing import Any as typeAny
 from src.interfaces import SquadEventBus
-from src.agents.base_agent import BaseAgent, list_workspace_files, query_rag_engine, read_workspace_file
+from src.agents.base_agent import BaseAgent
 
 # -----------------------------------------------------------------------------------------------
 
@@ -29,7 +29,7 @@ class ArchitectAgent(BaseAgent):
     design patterns, and referencing architectural specifications (ADRs).
     """
 
-    # -------------------------------------------------------------------------------------------
+    # -----------------------------------------------------------------------------------------------
 
     def __init__(self, *, config: typeAny, logger: typeAny, pg_pool: typeAny, event_bus: SquadEventBus):
         super().__init__(
@@ -40,4 +40,3 @@ class ArchitectAgent(BaseAgent):
             pg_pool=pg_pool,
             event_bus=event_bus
         )
-        self.tools = [query_rag_engine, list_workspace_files, read_workspace_file]

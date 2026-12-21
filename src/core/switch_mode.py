@@ -74,6 +74,7 @@ def apply_mode_protocol(choice: str, *, vault_root_override: typeOptional[pathPa
     if choice not in MODES:
         return False
 
+    # Resolve paths relative to the obsidian-brain vault root
     if vault_root_override is not None:
         resolved_vault = pathPath(vault_root_override).resolve()
     else:
