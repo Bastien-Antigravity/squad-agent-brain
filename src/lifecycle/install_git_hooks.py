@@ -61,7 +61,8 @@ fi
 """.strip()
 
 _RESOLVE_SQUAD_SNIPPET = """
-REPO_TOP="$(git rev-parse --show-toplevel)"
+REPO_TOP="$(git rev-parse --show-toplevel 2>/dev/null)"
+[ -n "$REPO_TOP" ] || REPO_TOP="$(pwd)"
 cd "$REPO_TOP" || exit 1
 
 SQUAD_MAIN=""
@@ -134,7 +135,7 @@ if [ -z "$SQUAD_MAIN" ]; then
     exit 1
 fi
 {frontmatter_step}
-"$PY_BIN" "$SQUAD_MAIN" validate-compliance --staged --strict-imports --strict-lean || exit 1
+"$PY_BIN" "$SQUAD_MAIN" validate-compliance "$REPO_TOP" --staged --strict-imports --strict-lean || exit 1
 "$PY_BIN" "$SQUAD_MAIN" audit-secret-leakage --staged --repo "$REPO_TOP" || exit 1
 """
 

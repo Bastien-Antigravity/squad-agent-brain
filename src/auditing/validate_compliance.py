@@ -32,7 +32,7 @@ KEY PARAMETERS:
 """
 
 from json import dumps as jsonDumps
-from os import walk as osWalk
+from os import environ as osEnviron, walk as osWalk
 from pathlib import Path
 from re import (
     IGNORECASE as reIgnoreCase,
@@ -879,17 +879,38 @@ class ComplianceAuditor:
 
     # -----------------------------------------------------------------------------------------------
 
-    def audit_staged(self, strict_imports: bool = False, strict_lean: bool = False) -> typeList[typeDict[str, typeAny]]:
-        """Audits git staged files in the current repository / workspace."""
+    def audit_staged(
+        self,
+        strict_imports: bool = False,
+        strict_lean: bool = False,
+        repo_root: typeOptional[Path] = None,
+    ) -> typeList[typeDict[str, typeAny]]:
+        """Audits git staged files resolved strictly against the target repository worktree root."""
         all_violations = []
         try:
+            caller_cwd = osEnviron.get("BASTIEN_CALLER_CWD")
+            base_dir = (repo_root if repo_root is not None else Path(caller_cwd or ".")).resolve()
+            git_env = {k: v for k, v in osEnviron.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
+            top_res = subprocessRun(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=str(base_dir),
+                env=git_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            worktree_root = Path(top_res.stdout.strip()).resolve()
             res = subprocessRun(
                 ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"],
-                capture_output=True, text=True, check=True
+                cwd=str(worktree_root),
+                env=git_env,
+                capture_output=True,
+                text=True,
+                check=True,
             )
             staged_files = [f.strip() for f in res.stdout.splitlines() if f.strip()]
             for sf in staged_files:
-                p = Path(sf).resolve()
+                p = (worktree_root / sf).resolve()
                 if p.is_file():
                     all_violations.extend(self.audit_file(p, strict_imports=strict_imports, strict_lean=strict_lean))
         except Exception as e:
@@ -916,9 +937,11 @@ def main():
     args = parser.parse_args()
 
     auditor = ComplianceAuditor()
+    caller_cwd = Path(osEnviron.get("BASTIEN_CALLER_CWD") or ".")
+    raw_target = Path(args.path)
+    target = (raw_target if raw_target.is_absolute() else (caller_cwd / raw_target)).resolve()
 
     if args.fix:
-        target = Path(args.path).resolve()
         if target.is_dir() or (target.is_file() and target.suffix.lower() == ".py"):
             squad_agent_root = str(Path(__file__).resolve().parent.parent.parent)
             if squad_agent_root not in sysPath:
@@ -943,9 +966,13 @@ def main():
             print(f"🔧 Cleaned local replace directives from {fixed_go_mods} go.mod file(s).\n")
 
     if args.staged:
-        violations = auditor.audit_staged(strict_imports=args.strict_imports, strict_lean=args.strict_lean)
+        staged_root = target if target.is_dir() else target.parent
+        violations = auditor.audit_staged(
+            strict_imports=args.strict_imports,
+            strict_lean=args.strict_lean,
+            repo_root=staged_root,
+        )
     else:
-        target = Path(args.path).resolve()
         violations = auditor.audit_path(target, strict_imports=args.strict_imports, strict_lean=args.strict_lean)
 
     if args.json:

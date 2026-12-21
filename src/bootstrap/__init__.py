@@ -50,6 +50,7 @@ _toolbox_path = _workspace_root / "microservice-toolbox" / "python"
 if _toolbox_path.exists() and str(_toolbox_path) not in sys.path:
     sys.path.insert(0, str(_toolbox_path))
 
+osEnviron["BASTIEN_CALLER_CWD"] = str(pathPath.cwd())
 from microservice_toolbox.utils.bootstrap import bootstrap_microservice
 bootstrap_microservice(__file__, app_name="squad_agent")
 

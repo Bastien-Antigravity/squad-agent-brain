@@ -29,6 +29,7 @@ from microservice_toolbox.trace import set_mission_id as toolboxSetMissionID
 
 from src.agents.orchestrator import OrchestratorAgent
 from src.auditing.audit_secret_leakage import SecretLeakAuditor
+from src.auditing.validate_compliance import ComplianceAuditor
 from src.core.switch_mode import apply_mode_protocol
 from src.lib.task_decomposer import TaskDecomposer
 from src.lifecycle.install_git_hooks import install_fleet_hooks, install_hooks
@@ -164,9 +165,37 @@ def test_install_fleet_hooks_and_pre_push_raw_push_guard(tmp_path: pathlibPath) 
     vault_post_commit = vault_dir / ".git" / "hooks" / "post-commit"
 
     assert svc_pre_commit.is_file()
+    assert 'validate-compliance "$REPO_TOP" --staged' in svc_pre_commit.read_text(encoding="utf-8")
     assert svc_pre_push.is_file()
     assert not svc_post_commit.exists()
     assert vault_post_commit.is_file()
+
+    # Cross-repo staged compliance must resolve files against target repo_root, never caller CWD (08-Squad-Agent)
+    staged_rel = service_dir / "src" / "rest" / "rest_handler.py"
+    staged_rel.parent.mkdir(parents=True, exist_ok=True)
+    staged_rel.write_text(
+        '#!/usr/bin/env python\n'
+        '# coding:utf-8\n\n'
+        '"""\n'
+        'ESSENTIAL PROCESS:\n'
+        'Minimal compliant REST handler fixture.\n\n'
+        'DATA FLOW:\n'
+        'Returns static health string.\n\n'
+        'KEY PARAMETERS:\n'
+        '- None.\n'
+        '"""\n\n'
+        '# -----------------------------------------------------------------------------------------------\n\n\n'
+        'def health() -> str:\n'
+        '    return "ok"\n',
+        encoding="utf-8",
+    )
+    subprocessRun(["git", "add", "src/rest/rest_handler.py"], cwd=str(service_dir), capture_output=True, text=True, check=True)
+    staged_violations = ComplianceAuditor(workspace_root=tmp_path).audit_staged(
+        strict_imports=True,
+        strict_lean=True,
+        repo_root=service_dir,
+    )
+    assert staged_violations == []
 
     blocked_env = {k: v for k, v in osEnviron.items() if k != "FLEET_COMMANDER_PUSH"}
     blocked_res = subprocessRun(
