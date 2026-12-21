@@ -2,8 +2,8 @@
 microservice: squad-agent
 type: session-state
 status: active
-last-updated: 2026-09-16
-Mission-ID: SQUAD-AGENT-AUDIT-2026-09-16
+last-updated: 2026-12-21
+Mission-ID: PROCESS-COHERENCE-HARDENING-2026-12-21
 tags:
 - '#tech/python'
 - '#zone/3-fleet'
@@ -31,3 +31,5 @@ tags:
 - **2026-12-09 (CI Hotfix — `ruff` Pin & Pure-AST Dead-Code Fallback Parity)**: Pinned `ruff==0.15.11` in `requirements.txt`, upgraded `_fallback_python_unused_imports` in `src/auditing/audit_dead_code.py` with full facade/internal re-export protection and `DEAD_CODE_PY_F811` detection when `ruff` is absent, and extended `tests/test_advanced_compliance_engines.py` to test both `ruff` and pure-AST fallback modes.
 
 - **2026-12-13 (Quality Gates Hardening, Secret Leakage Optimization, Python Manifest Completeness & Go `1.25.8` Parity — Mission: `QUALITY-HARDENING-2026-12-13`)**: Resolved 8 `F821` undefined-name crashes across squad tools; upgraded `audit_dead_code.py` to block `E9/F63/F7/F821/F811`; converted `data/debloat_baseline.json` to portable workspace-relative keys (zero `/Users/` paths); protected `11-Code-Doc` and read-only default in `sovereignty.py` / `brain_health_audit.py`; added HTTP 403 allowlist in `rest_handler.py`; permanently removed `vulture` from `requirements.txt` and added `PYTHON_RETIRED_DEPENDENCY`, AST-based `PYTHON_MISSING_MANIFEST_DEPENDENCY`, and `GO_VERSION_SUBVERSION_DRIFT` (`1.25.8`) in `manifest_rules.py` + `fleet_commander.py` + `dependency_sync.py` (`GOTOOLCHAIN=local`, `go mod tidy -go=1.25.8`); upgraded `audit_secret_leakage.py` (`pathlibPath`, 1 MiB chunked streaming bytes regex, gitignored incremental cursor cache, 1-record-per-`(file, secret)` aggregation, fleet root detection); added `src/fleet/github_ci_status.py` so `./fleet.sh git-status` (`fleet-commander status`) waits for all GitHub Actions `Fleet CI` and chained `workflow_run` GHCR builds (filtering Dependabot `dynamic` runs) and exits non-zero on CI/GHCR failures; staged `VERSION.txt` + `libunilog.so` for `/tmp/unilog-python` in `Dockerfile` and `src/lifecycle/scaffolder/common.py`; added `tests/test_quality_gates_hardening.py` (199/199 pytest passed; `./fleet.sh audit --fleet` 0 errors across 16 repos).
+
+- **2026-12-21 (Process Robustness, Coherence & Reliability Hardening — Mission: `PROCESS-COHERENCE-HARDENING-2026-12-21`)**: Aligned proportional operational mode routing (`Mode 4 Direct-Action` everyday default in `MODE-MANUAL.md`, non-interactive `--mode` flag in `src/core/switch_mode.py`, and updated `Prompt-Orchestrator.md`); extended `SecretLeakAuditor` with staged/source credential scanning (`--staged`, `--scan-source`) mirrored in `master-ci.yml`; rolled out fleet-wide Git hooks with `FleetCommander` raw-push guard (`src/lifecycle/install_git_hooks.py`, `./fleet.sh install-hooks --fleet`); upgraded `TaskDecomposer` to graph-backed Tier 0–2 blast-radius scoring (`max_files_per_turn=4`, `recommended_mode`, `verification_contract`) and synchronized all 23 runtime `SKILL.md` definitions; wired end-to-end `X-Bastien-Mission-ID` propagation via `microservice_toolbox.trace` across `BaseAgent`, `RAGMemoryStore`, `DualSquadEventBus`, and Squad FastAPI `MissionIDMiddleware`; added Zone-1 test suite `tests/test_process_coherence_hardening.py`.
