@@ -63,6 +63,7 @@ PROHIBITED_STAGED_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 DUMMY_SECRET_MARKERS = (
     "EXAMPLE", "DUMMY", "FAKE", "PLACEHOLDER", "TEST_TOKEN", "TESTKEY",
     "00000000", "XXXXXXXX", "REDACTED", "CHANGEME", "YOUR_",
+    "1234567890ABCDEF", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "-TEST-",
 )
 
 SOURCE_SECRET_PATTERNS = (
@@ -471,10 +472,19 @@ class SecretLeakAuditor:
 
     @staticmethod
     def _is_suppressed_or_dummy(*, line: str, prev_line: str, matched_token: str) -> bool:
-        """Returns True if line/prev_line carries inline suppression or token is an obvious placeholder."""
+        """Returns True if line/prev_line carries inline suppression, single-line PEM stub, or dummy token."""
         combined_ctx = f"{prev_line}\n{line}"
         if "safe:ignore" in combined_ctx or "gitleaks:allow" in combined_ctx:
             return True
+        if matched_token.startswith("-----BEGIN "):
+            start_idx = line.find(matched_token)
+            if start_idx != -1:
+                body_start = start_idx + len(matched_token)
+                end_idx = line.find("-----END ", body_start)
+                if end_idx != -1:
+                    inner = line[body_start:end_idx].replace("\\n", "").replace("&#10;", "").strip()
+                    if len(inner) < 64 or " " in inner:
+                        return True
         upper_tok = matched_token.upper()
         return any(marker in upper_tok for marker in DUMMY_SECRET_MARKERS)
 
