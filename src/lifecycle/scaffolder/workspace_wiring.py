@@ -42,14 +42,36 @@ def _get_logger() -> typeAny:
 # -----------------------------------------------------------------------------------------------
 
 
-def resolve_workspace_root() -> pathPath:
-    """Resolves the active workspace root dynamically without hardcoded folder names."""
-    def _is_valid_workspace(candidate: pathPath) -> bool:
+def _is_accessible_dir(candidate: pathPath) -> bool:
+    """Returns True when candidate is a stat-accessible directory."""
+    try:
+        return candidate.is_dir()
+    except OSError:
+        return False
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def _is_valid_workspace(candidate: pathPath) -> bool:
+    """Returns True when candidate holds microservice-toolbox and fleet/workspace markers."""
+    try:
+        if not (candidate / "microservice-toolbox" / "python").is_dir():
+            return False
         return (
             (candidate / "docker-deployment" / "modes" / "local" / "config" / "native.yaml").is_file()
-            and (candidate / "microservice-toolbox" / "python").is_dir()
+            or (candidate / "obsidian-brain" / "05-Fleet-Operation").is_dir()
+            or (candidate / "go.work").is_file()
         )
+    except OSError:
+        return False
 
+
+# -----------------------------------------------------------------------------------------------
+
+
+def resolve_workspace_root() -> pathPath:
+    """Resolves the active workspace root dynamically without hardcoded folder names."""
     core_root_env = osEnviron.get("BASTIEN_CORE_ROOT", "").strip()
     if core_root_env:
         env_candidate = pathPath(core_root_env).expanduser().resolve()
@@ -69,7 +91,7 @@ def resolve_workspace_root() -> pathPath:
         except OSError:
             continue
         for s in subdirs:
-            if s.is_dir() and _is_valid_workspace(s):
+            if _is_accessible_dir(s) and _is_valid_workspace(s):
                 return s
 
     for parent in ancestors:
@@ -87,10 +109,10 @@ def resolve_workspace_root() -> pathPath:
 
 def _is_core_workspace(target_dir: pathPath, workspace_root: pathPath) -> bool:
     """Returns True when target_dir resides inside the local core Bastien-Antigravity workspace."""
-    if pathPath("/workspace/microservice-toolbox").exists() and str(target_dir).startswith("/app"):
+    if _is_accessible_dir(pathPath("/workspace/microservice-toolbox")) and str(target_dir).startswith("/app"):
         return True
     return (
-        (workspace_root / "microservice-toolbox").exists()
+        _is_accessible_dir(workspace_root / "microservice-toolbox")
         and target_dir.resolve().is_relative_to(workspace_root.resolve())
     )
 
@@ -179,16 +201,18 @@ def _register_in_cargo_config(workspace_root: pathPath, target_dir: pathPath) ->
 
     existing_paths: typeList[str] = []
     existing_content = ""
-    if cargo_config_path.is_file():
-        try:
-            existing_content = cargo_config_path.read_text(encoding="utf-8")
-            paths_match = reSearch(r"(?m)^\s*paths\s*=\s*\[(.*?)\]", existing_content, flags=reDotAll)
-            if paths_match:
-                existing_paths = reFindall(r'["\']([^"\']+)["\']', paths_match.group(1))
-        except Exception as e:
-            _get_logger().warning(f"Scaffolder : Could not read .cargo/config.toml: {e}")
+    config_exists = False
+    try:
+        existing_content = cargo_config_path.read_text(encoding="utf-8")
+        config_exists = True
+        paths_match = reSearch(r"(?m)^\s*paths\s*=\s*\[(.*?)\]", existing_content, flags=reDotAll)
+        if paths_match:
+            existing_paths = reFindall(r'["\']([^"\']+)["\']', paths_match.group(1))
+    except FileNotFoundError:
+        if not discovered:
             return
-    elif not discovered:
+    except Exception as e:
+        _get_logger().warning(f"Scaffolder : Could not read .cargo/config.toml: {e}")
         return
 
     merged_paths: typeList[str] = []
@@ -199,12 +223,12 @@ def _register_in_cargo_config(workspace_root: pathPath, target_dir: pathPath) ->
             normalized_seen.add(norm)
             merged_paths.append(p)
 
-    if cargo_config_path.is_file() and len(merged_paths) == len(existing_paths):
+    if config_exists and len(merged_paths) == len(existing_paths):
         return
 
     paths_block = "paths = [\n" + "".join(f'    "{p}",\n' for p in merged_paths) + "]"
     try:
-        if cargo_config_path.is_file() and reSearch(r"(?m)^\s*paths\s*=\s*\[.*?\]", existing_content, flags=reDotAll):
+        if config_exists and reSearch(r"(?m)^\s*paths\s*=\s*\[.*?\]", existing_content, flags=reDotAll):
             updated_content = reSub(
                 r"(?m)^\s*paths\s*=\s*\[.*?\]",
                 paths_block,

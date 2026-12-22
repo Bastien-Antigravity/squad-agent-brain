@@ -549,6 +549,51 @@ class TestScaffoldUnits(unittest.TestCase):
         generate_cpp_scaffold(cpp_dir, "alpha-cpp-svc", 8353, "C++ svc", dry_run=False, brain_name=brain_name)
         self.assertIn(f'spec.docLink = "{brain_name}/06-Microservices/alpha-cpp-svc.md";', (cpp_dir / "src/main.cpp").read_text(encoding="utf-8"))
 
+    def test_resolve_workspace_root_public_ci_and_unreadable_sibling(self):
+        """Verify resolve_workspace_root handles public CI layouts without docker-deployment and unreadable sibling dirs."""
+        import src.lifecycle.scaffolder.workspace_wiring as workspace_wiring
+
+        # 1. Public multi-repo CI layout (microservice-toolbox + obsidian-brain/05-Fleet-Operation, no docker-deployment)
+        public_ws = self.test_dir / "public-ci-ws"
+        (public_ws / "microservice-toolbox" / "python").mkdir(parents=True, exist_ok=True)
+        (public_ws / "obsidian-brain" / "05-Fleet-Operation").mkdir(parents=True, exist_ok=True)
+        fake_wiring = public_ws / "obsidian-brain" / "08-Squad-Agent" / "src" / "lifecycle" / "scaffolder" / "workspace_wiring.py"
+        fake_wiring.parent.mkdir(parents=True, exist_ok=True)
+        fake_wiring.write_text("# stub\n", encoding="utf-8")
+
+        with patch.dict(os.environ, {"BASTIEN_CORE_ROOT": str(public_ws)}, clear=False):
+            self.assertEqual(resolve_workspace_root(), public_ws.resolve())
+
+        with patch.dict(os.environ, {"BASTIEN_CORE_ROOT": ""}, clear=False), \
+             patch.object(workspace_wiring, "__file__", str(fake_wiring)):
+            self.assertEqual(resolve_workspace_root(), public_ws.resolve())
+
+        # 2. Standalone checkout scanning siblings with an unreadable 0700 directory (e.g., /home/packer on Ubuntu runners)
+        isolated_parent = Path(tempfile.mkdtemp(prefix="scaffold_isolated_"))
+        self.addCleanup(shutil.rmtree, isolated_parent, True)
+        runner_dir = isolated_parent / "runner" / "work" / "repo" / "workspace_wiring.py"
+        packer_dir = isolated_parent / "packer"
+        runner_dir.parent.mkdir(parents=True, exist_ok=True)
+        runner_dir.write_text("# stub\n", encoding="utf-8")
+        packer_dir.mkdir(parents=True, exist_ok=True)
+
+        orig_stat = Path.stat
+        packer_prefix = str(packer_dir.resolve()) + os.sep
+        blocked_probes = []
+
+        def _guarded_stat(self_path, *args, **kwargs):
+            if str(self_path).startswith(packer_prefix):
+                blocked_probes.append(str(self_path))
+                raise PermissionError(13, "Permission denied", str(self_path))
+            return orig_stat(self_path, *args, **kwargs)
+
+        with patch.dict(os.environ, {"BASTIEN_CORE_ROOT": ""}, clear=False), \
+             patch.object(workspace_wiring, "__file__", str(runner_dir)), \
+             patch.object(Path, "stat", _guarded_stat):
+            resolved = resolve_workspace_root()
+        self.assertTrue(blocked_probes, "Expected sibling scan to probe the unreadable directory")
+        self.assertEqual(resolved, Path.cwd())
+
 
 if __name__ == "__main__":
     unittest.main()
