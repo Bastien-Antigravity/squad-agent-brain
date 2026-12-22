@@ -486,3 +486,78 @@ class TestFleetCommanderTopology(unittest.TestCase):
         self.assertEqual(calls[1][0], "PUT")
         self.assertEqual(calls[1][1], "https://api.github.com/repos/Bastien-Antigravity/sample-lib/topics")
         self.assertEqual(calls[1][3], {"names": topics})
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_workspace_lock_rejects_concurrent_holder(self) -> None:
+        """FleetWorkspaceLock blocks concurrent mutating sessions and releases cleanly on exit."""
+        from src.fleet.workspace_lock import FleetWorkspaceLock
+
+        with FleetWorkspaceLock(workspace_root=self.tmp_dir, action="push") as active_lock:
+            self.assertTrue(active_lock.lock_path.exists())
+            with self.assertRaises(RuntimeError) as ctx:
+                with FleetWorkspaceLock(workspace_root=self.tmp_dir, action="sync-deps"):
+                    self.fail("Expected concurrent FleetWorkspaceLock acquisition to fail fast")
+            self.assertIn("push", str(ctx.exception))
+            self.assertIn("sync-deps", str(ctx.exception))
+
+        # After first lock exits, re-acquiring succeeds immediately
+        with FleetWorkspaceLock(workspace_root=self.tmp_dir, action="sync-deps") as second_lock:
+            self.assertTrue(second_lock.lock_path.exists())
+        self.assertFalse((self.tmp_dir / ".fleet-commander.lock").exists())
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_execute_fleet_push_staged_only_ignores_unstaged_files(self) -> None:
+        """execute_fleet_push(staged_only=True) commits only staged index files without running 'git add .'."""
+        import subprocess
+
+        remote_dir = self.tmp_dir / "remote.git"
+        repo_dir = self.tmp_dir / "staged-svc"
+        subprocess.run(["git", "init", "--bare", "-b", "develop", str(remote_dir)], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-b", "develop", str(repo_dir)], check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "ci@bastien.local"], cwd=str(repo_dir), check=True)
+        subprocess.run(["git", "config", "user.name", "Bastien CI"], cwd=str(repo_dir), check=True)
+        subprocess.run(["git", "remote", "add", "origin", str(remote_dir)], cwd=str(repo_dir), check=True)
+
+        (repo_dir / "base.txt").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "add", "base.txt"], cwd=str(repo_dir), check=True)
+        subprocess.run(["git", "commit", "-m", "initial"], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "push", "-u", "origin", "develop"], cwd=str(repo_dir), check=True, capture_output=True)
+
+        # Stage only staged.txt; leave unstaged.txt untracked/unstaged in the working tree
+        (repo_dir / "staged.txt").write_text("ready\n", encoding="utf-8")
+        (repo_dir / "unstaged.txt").write_text("wip\n", encoding="utf-8")
+        subprocess.run(["git", "add", "staged.txt"], cwd=str(repo_dir), check=True)
+
+        commander = FleetCommander(
+            str(self.tmp_dir),
+            dry_run=False,
+            target_repo="staged-svc",
+            commit_msg="feat(test): commit staged only",
+            skip_dep_sync=True,
+            staged_only=True,
+        )
+        commander.excluded_repos.add("staged-svc")
+
+        failures = commander.execute_fleet_push()
+        self.assertEqual(failures, 0)
+
+        committed_files = subprocess.run(
+            ["git", "show", "--name-only", "--pretty=format:", "HEAD"],
+            cwd=str(repo_dir),
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.splitlines()
+        self.assertIn("staged.txt", committed_files)
+        self.assertNotIn("unstaged.txt", committed_files)
+
+        remaining_status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(repo_dir),
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertIn("?? unstaged.txt", remaining_status)

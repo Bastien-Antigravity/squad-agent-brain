@@ -55,6 +55,7 @@ from src.fleet.git_ops import (
 )
 from src.fleet.github_sync import execute_github_sync_impl
 from src.fleet.topology import compute_dynamic_topological_tiers
+from src.fleet.workspace_lock import FleetWorkspaceLock
 
 setup_terminal()
 
@@ -112,12 +113,14 @@ class FleetCommander:
         tag: typeOptional[str] = None,
         allow_tag_mismatch: bool = False,
         skip_dep_sync: bool = False,
+        staged_only: bool = False,
     ) -> None:
         self.config = config
         self.logger = logger or get_logger(self.Name)
         self.base_path: str = base_path
         self.dry_run: bool = dry_run
         self.skip_dep_sync: bool = skip_dep_sync
+        self.staged_only: bool = staged_only
         self.engine = Sovereignty(workspace_root=pathlibPath(self.base_path)) if Sovereignty else None
         self.excluded_repos = set()
 
@@ -782,35 +785,53 @@ class FleetCommander:
 
             # Inspect working tree status and ahead commits BEFORE mutating Git index
             status, _ = self._run_command(["git", "status", "--porcelain"], repo_path_str)
-            has_changes = bool(status.strip())
+            if self.staged_only:
+                staged_out, _ = self._run_command(["git", "diff", "--cached", "--name-only"], repo_path_str)
+                has_changes = bool(staged_out.strip())
+                safety_status = "\n".join(
+                    line for line in status.splitlines()
+                    if len(line) >= 2 and line[0] not in (" ", "?")
+                )
+            else:
+                has_changes = bool(status.strip())
+                safety_status = status
+
             local_head, _ = self._run_command(["git", "rev-parse", "HEAD"], repo_path_str)
             remote_head, rem_err = self._run_command(["git", "rev-parse", f"origin/{branch}"], repo_path_str)
             has_unpushed_commits = bool(local_head) and (bool(rem_err) or local_head != remote_head)
 
-            if has_changes and not self._audit_worktree_safety(repo_path, name, status):
+            if has_changes and not self._audit_worktree_safety(repo_path, name, safety_status):
                 results.append(f"{name}: [ERROR] Unsafe working tree files (QUARANTINED)")
                 continue
 
             if self.dry_run:
                 if has_changes:
-                    self._step(name, "[DRY RUN] Would stage, commit, and push changes")
+                    if self.staged_only:
+                        self._step(name, "[DRY RUN] Would commit pre-staged changes (--staged-only) and push")
+                    else:
+                        self._step(name, "[DRY RUN] Would stage, commit, and push changes")
                     results.append(f"{name}: [DRY-RUN] Would push to {branch}")
                 elif has_unpushed_commits:
                     self._step(name, "[DRY RUN] Would push unpushed local commit(s)")
                     results.append(f"{name}: [DRY-RUN] Would push to {branch}")
                 else:
+                    if self.staged_only and status.strip():
+                        self._step(name, "[DRY RUN] Leaving unstaged edits untouched (--staged-only)")
                     results.append(f"{name}: [OK] No changes")
                 continue
 
             commit_ok = True
             pushed_any = False
             if has_changes:
-                self._step(name, "Staging changes")
-                _, add_err = self._run_command(["git", "add", "."], repo_path_str)
-                if add_err:
-                    self._log(f"[{name}] Git add failed: {add_err}", "error")
-                    results.append(f"{name}: [ERROR] Stage failed")
-                    continue
+                if self.staged_only:
+                    self._step(name, "Using pre-staged index changes (--staged-only)")
+                else:
+                    self._step(name, "Staging changes")
+                    _, add_err = self._run_command(["git", "add", "."], repo_path_str)
+                    if add_err:
+                        self._log(f"[{name}] Git add failed: {add_err}", "error")
+                        results.append(f"{name}: [ERROR] Stage failed")
+                        continue
 
                 self._step(name, f"Committing changes: {self.commit_msg[:30]}...")
                 _, commit_err = self._run_command(["git", "commit", "-m", self.commit_msg], repo_path_str)
@@ -818,6 +839,8 @@ class FleetCommander:
                     self._log(f"[{name}] Commit failed: {commit_err}", "error")
                     results.append(f"{name}: [ERROR] Commit failed")
                     commit_ok = False
+            elif self.staged_only and status.strip():
+                self._step(name, "Leaving unstaged edits untouched (--staged-only)")
 
             if commit_ok and (has_changes or has_unpushed_commits):
                 pushed_any = self._push_with_rebase_fallback(
@@ -883,6 +906,7 @@ def main() -> None:
     parser.add_argument("--tag", "-t", type=str, help="Attach a Git tag to the commit and push it")
     parser.add_argument("--force-tag", action="store_true", help="Allow --tag to differ from VERSION.txt (v<semver>)")
     parser.add_argument("--skip-dep-sync", action="store_true", help="Skip automatic Go/Rust lockfile sync and standalone build checks")
+    parser.add_argument("--staged-only", action="store_true", help="For push: commit only pre-staged Git index changes instead of running 'git add .'")
     parser.add_argument("--no-wait-ci", action="store_true", help="For status: report current GitHub Actions state without waiting for completion")
     parser.add_argument("--local-only", action="store_true", help="For status: check local git state only without calling GitHub Actions API")
     parser.add_argument("--ci-timeout", type=int, default=900, help="For status: max seconds to wait for GitHub Actions CI/GHCR completion (default: 900)")
@@ -908,35 +932,48 @@ def main() -> None:
         tag=args.tag,
         allow_tag_mismatch=args.force_tag,
         skip_dep_sync=args.skip_dep_sync,
+        staged_only=args.staged_only,
     )
 
-    if args.action == "status":
-        failures = commander.execute_fleet_status(
-            wait_ci=not args.no_wait_ci,
-            local_only=args.local_only,
-            ci_timeout_sec=args.ci_timeout,
-        )
-        if failures > 0:
-            sysExit(1)
-    elif args.action == "sync":
-        commander.execute_fleet_sync()
-    elif args.action == "sync-deps":
-        failures = commander.execute_sync_deps()
-        if failures > 0:
-            sysExit(1)
-    elif args.action == "vault-sync":
-        commander.execute_vault_sync(commit_msg=args.message)
-    elif args.action == "github-sync":
-        failures = commander.execute_github_sync()
-        if failures > 0:
-            sysExit(1)
-    elif args.action == "push":
+    def _dispatch_action() -> None:
+        if args.action == "status":
+            failures = commander.execute_fleet_status(
+                wait_ci=not args.no_wait_ci,
+                local_only=args.local_only,
+                ci_timeout_sec=args.ci_timeout,
+            )
+            if failures > 0:
+                sysExit(1)
+        elif args.action == "sync":
+            commander.execute_fleet_sync()
+        elif args.action == "sync-deps":
+            failures = commander.execute_sync_deps()
+            if failures > 0:
+                sysExit(1)
+        elif args.action == "vault-sync":
+            commander.execute_vault_sync(commit_msg=args.message)
+        elif args.action == "github-sync":
+            failures = commander.execute_github_sync()
+            if failures > 0:
+                sysExit(1)
+        elif args.action == "push":
+            try:
+                failures = commander.execute_fleet_push()
+            except ValueError:
+                sysExit(1)
+            if failures > 0:
+                sysExit(1)
+
+    mutating_actions = {"sync", "sync-deps", "vault-sync", "push"}
+    if args.action in mutating_actions and not args.dry_run:
         try:
-            failures = commander.execute_fleet_push()
-        except ValueError:
+            with FleetWorkspaceLock(workspace_root=workspace_root, action=args.action, logger=commander.logger):
+                _dispatch_action()
+        except RuntimeError as lock_err:
+            commander._log(str(lock_err), "error")
             sysExit(1)
-        if failures > 0:
-            sysExit(1)
+    else:
+        _dispatch_action()
 
 
 if __name__ == "__main__":
