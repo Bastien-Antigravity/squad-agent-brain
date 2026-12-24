@@ -38,6 +38,7 @@ from re import (
     sub as reSub,
 )
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Set as typeSet
+from yaml import safe_load as yamlSafeLoad
 
 # -----------------------------------------------------------------------------------------------
 
@@ -262,6 +263,77 @@ def audit_github_workflow_impl(file_path: pathPath) -> typeList[typeDict[str, ty
                 "line": 1,
                 "rule": "WORKFLOW_NOT_DELEGATED",
                 "message": "docker-publish.yml must delegate to centralized 'Bastien-Antigravity/fleet-operation-brain/.github/workflows/master-docker-publish.yml@develop'.",
+            })
+
+    return violations
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def audit_dependabot_impl(file_path: pathPath) -> typeList[typeDict[str, typeAny]]:
+    """Audits .github/dependabot.yml files for governance headers and coordinated gomod ignore rules."""
+    violations: typeList[typeDict[str, typeAny]] = []
+    if "archive" in file_path.parts:
+        return violations
+
+    try:
+        content = file_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return violations
+
+    if "[FLEET-ARCHITECT]" not in content or "Sync-ID:" not in content:
+        violations.append({
+            "file": str(file_path),
+            "line": 1,
+            "rule": "DEPENDABOT_HEADER_MISSING",
+            "message": (
+                f"Dependabot config '{file_path.name}' is missing mandatory '# [FLEET-ARCHITECT]' or '# Sync-ID:' governance headers."
+            ),
+        })
+
+    try:
+        parsed = yamlSafeLoad(content)
+    except Exception as exc:
+        violations.append({
+            "file": str(file_path),
+            "line": 1,
+            "rule": "DEPENDABOT_INVALID_YAML",
+            "message": f"Dependabot config '{file_path.name}' is not valid YAML: {exc}",
+        })
+        return violations
+
+    updates = parsed.get("updates", []) if isinstance(parsed, dict) else []
+    if not isinstance(updates, list):
+        return violations
+
+    for entry in updates:
+        if not isinstance(entry, dict):
+            continue
+        ecosystem = str(entry.get("package-ecosystem", "")).strip().lower()
+        if ecosystem != "gomod":
+            continue
+        raw_ignore = entry.get("ignore")
+        ignored_names: typeSet[str] = set()
+        if isinstance(raw_ignore, list):
+            for item in raw_ignore:
+                if isinstance(item, dict):
+                    dep_name = str(item.get("dependency-name", "")).strip()
+                    if dep_name:
+                        ignored_names.add(dep_name)
+        missing = [
+            req for req in ("go", "github.com/Bastien-Antigravity/*")
+            if req not in ignored_names
+        ]
+        if missing:
+            violations.append({
+                "file": str(file_path),
+                "line": 1,
+                "rule": "DEPENDABOT_UNCOORDINATED_GOMOD_POLICY",
+                "message": (
+                    f"Dependabot gomod updater must ignore {missing} so isolated PRs cannot drift Go subversion "
+                    f"away from central master-ci.yml or bypass FleetCommander topological lockfile sync."
+                ),
             })
 
     return violations

@@ -66,6 +66,7 @@ try:
         audit_cargo_toml_impl,
         audit_cmake_lists_impl,
         audit_cross_os_top_level_imports_impl,
+        audit_dependabot_impl,
         audit_dockerfile_impl,
         audit_dockerenv_prohibited_impl,
         audit_github_workflow_impl,
@@ -91,6 +92,7 @@ except ImportError:
         audit_cargo_toml_impl,
         audit_cmake_lists_impl,
         audit_cross_os_top_level_imports_impl,
+        audit_dependabot_impl,
         audit_dockerfile_impl,
         audit_dockerenv_prohibited_impl,
         audit_github_workflow_impl,
@@ -207,6 +209,12 @@ class ComplianceAuditor:
 
     # -----------------------------------------------------------------------------------------------
 
+    def audit_dependabot(self, file_path: Path) -> typeList[typeDict[str, typeAny]]:
+        """Audits .github/dependabot.yml files for governance headers and coordinated gomod ignore rules."""
+        return audit_dependabot_impl(file_path)
+
+    # -----------------------------------------------------------------------------------------------
+
     def _audit_unit_test_isolation(
         self,
         *,
@@ -237,6 +245,11 @@ class ComplianceAuditor:
         is_python_manifest = filename == "pyproject.toml" or (filename.startswith("requirements") and filename.endswith(".txt"))
         is_dockerfile = filename == "Dockerfile" or filename.startswith("Dockerfile.")
         is_gh_workflow = ext in (".yml", ".yaml") and ".github" in file_path.parts and "workflows" in file_path.parts
+        is_dependabot = (
+            ext in (".yml", ".yaml")
+            and filename in ("dependabot.yml", "dependabot.yaml")
+            and (".github" in file_path.parts or "04-Templates" in file_path.parts)
+        )
         if (
             ext not in (".go", ".py", ".rs", ".cpp", ".c", ".h", ".hpp", ".sh", ".capnp", ".js")
             and filename != "go.mod"
@@ -246,6 +259,7 @@ class ComplianceAuditor:
             and not is_python_manifest
             and not is_dockerfile
             and not is_gh_workflow
+            and not is_dependabot
         ):
             return violations
 
@@ -254,6 +268,9 @@ class ComplianceAuditor:
 
         if is_gh_workflow:
             return self.audit_github_workflow(file_path)
+
+        if is_dependabot:
+            return self.audit_dependabot(file_path)
 
         # Rule PlatformSchemaSSoT: logger.capnp and notifier.capnp must live exclusively in microservice-toolbox
         if ext == ".capnp":

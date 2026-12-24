@@ -467,7 +467,18 @@ def main() -> None:
     if args.sandbox or args.destroy:
         default_target = (workspace_root / "_sandbox" / target_name).resolve()
     elif not args.legacy_satellite_copy:
-        default_target = (workspace_root.parent / f"{target_name}-workspace").resolve()
+        extra_ws_dir = osEnviron.get("EXTRA_WORKSPACES_DIR", "").strip()
+        docker_ws_dir = workspace_root / "docker-deployment" / "workspaces"
+        docker_active = (
+            args.fleet_mode == "docker"
+            or (args.fleet_mode == "auto" and resolve_active_fleet_host(bootstrap.config) == "127.0.0.2")
+        )
+        if extra_ws_dir and pathPath(extra_ws_dir).is_dir():
+            default_target = (pathPath(extra_ws_dir).resolve() / f"{target_name}-workspace").resolve()
+        elif docker_active and (workspace_root / "docker-deployment").is_dir():
+            default_target = (docker_ws_dir / f"{target_name}-workspace").resolve()
+        else:
+            default_target = (workspace_root.parent / f"{target_name}-workspace").resolve()
     else:
         default_target = (workspace_root / target_name).resolve()
 

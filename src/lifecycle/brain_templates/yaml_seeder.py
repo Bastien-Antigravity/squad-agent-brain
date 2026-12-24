@@ -148,6 +148,7 @@ def _build_full_capabilities_yaml(
             "ip": f"${{SA_IP:{active_host}}}",
             "port": f"${{SA_PORT:{sa_port}}}",
             "grpc_port": f"${{SA_GRPC_PORT:{sa_grpc_port}}}",
+            "gemini_model": "${GEMINI_MODEL:gemini-3.8-flash}",
         },
     }
     for cap_name in mandatory_caps:

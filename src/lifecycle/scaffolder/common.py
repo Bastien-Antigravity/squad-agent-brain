@@ -33,6 +33,7 @@ from .workspace_wiring import (
     _register_in_go_work,
     _resolve_brain_name,
     _to_pascal_case,
+    ensure_git_repo_initialized,
     register_sandbox_service,
     resolve_workspace_root,
 )
@@ -886,7 +887,9 @@ jobs:
     try:
         dep_content = dep_template_path.read_text(encoding="utf-8")
     except (FileNotFoundError, OSError):
-        dep_content = """version: 2
+        dep_content = """# [FLEET-ARCHITECT] Standardized Dependabot
+# Sync-ID: 2026-12-24-GLOBAL-002
+version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"

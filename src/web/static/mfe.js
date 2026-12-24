@@ -86,9 +86,12 @@ class SquadAgentMFE extends BaseElementClass {
         this.statusData = { healthy: false, status: 'Offline', version: 'N/A', timestamp: 0 };
         this.activeMode = { mode: '4', name: 'Direct-Action', description: '' };
         this.commands = [];
+        this.brains = [];
         this.eventSource = null;
         this.chatEventSource = null;
 
+        const savedBrain = typeof localStorage !== 'undefined' ? localStorage.getItem('squad_agent_selected_brain') : null;
+        this.selectedBrainId = savedBrain || '';
         const savedActive = typeof localStorage !== 'undefined' ? localStorage.getItem('squad_agent_active_session') : null;
         const savedListRaw = typeof localStorage !== 'undefined' ? localStorage.getItem('squad_agent_session_list') : null;
         this.activeSessionId = savedActive || 'squad_sync_session';
@@ -128,9 +131,49 @@ class SquadAgentMFE extends BaseElementClass {
             this.loadStatus(),
             this.loadActiveMode(),
             this.loadCommands(),
+            this.loadBrains(),
             this.loadContracts()
         ]);
         this.updateUI();
+    }
+
+    async loadBrains() {
+        const res = await this.apiFetchRaw('/api/v1/squad/brains');
+        if (res.ok && res.data && res.data.success && Array.isArray(res.data.brains)) {
+            this.brains = res.data.brains;
+            const validIds = this.brains.map(b => b.brain_id);
+            if (!this.selectedBrainId || !validIds.includes(this.selectedBrainId)) {
+                this.selectedBrainId = res.data.active_brain_id || (this.brains[0] ? this.brains[0].brain_id : 'obsidian-brain');
+            }
+        }
+    }
+
+    async reloadBrains() {
+        const res = await this.apiFetchRaw('/api/v1/squad/brains/reload', { method: 'POST' });
+        if (res.ok && res.data && res.data.success) {
+            this.brains = Array.isArray(res.data.brains) ? res.data.brains : this.brains;
+            const added = Array.isArray(res.data.added_agents) ? res.data.added_agents.length : 0;
+            this.showToast(`Brains reloaded (${this.brains.length} workspace(s), +${added} agent(s))`, 'success');
+            this.updateUI();
+        } else {
+            this.showToast('Failed to reload brains/workspaces.', 'error');
+        }
+    }
+
+    getSelectedBrainEntry() {
+        const activeId = this.selectedBrainId || this.statusData.brain_id || 'obsidian-brain';
+        return this.brains.find(b => b.brain_id === activeId) || null;
+    }
+
+    async switchBrain(brainId) {
+        if (!brainId || this.selectedBrainId === brainId) return;
+        this.selectedBrainId = brainId;
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('squad_agent_selected_brain', brainId);
+        }
+        this.updateUI();
+        await this.loadChatHistory(this.activeSessionId);
+        this.startChatStream(this.activeSessionId);
     }
 
     async loadContracts() {
@@ -208,6 +251,8 @@ class SquadAgentMFE extends BaseElementClass {
                     </span>
                 </div>
                 <div class="openmfe-toolbar__actions">
+                    <select id="brain-selector" class="openmfe-form-input" style="min-width:170px; padding:4px 8px; font-size:0.75rem;" aria-label="Target Brain or Workspace"></select>
+                    <button id="reload-brains-btn" class="openmfe-btn openmfe-btn--sm openmfe-btn--outline" type="button" title="Reload external brains and repositories"><i class="fa fa-refresh"></i></button>
                     <span id="chat-brain-badge" class="openmfe-badge openmfe-badge--info">Brain: obsidian-brain</span>
                     <span id="chat-live-status" class="openmfe-badge openmfe-badge--success">Live SSE Active</span>
                 </div>
@@ -250,7 +295,7 @@ class SquadAgentMFE extends BaseElementClass {
                             <div class="openmfe-chat-bubble">
                                 <div>
                                     <div style="font-size:0.75rem; font-weight:700; color:var(--color-text-muted, #94a3b8);">SYSTEM</div>
-                                    <div style="margin-top:4px; font-size:0.875rem;">Welcome to the AI Squad Chat room. Type a goal below or target a specific agent (@orchestrator, @developer, @qa, @architect, @trader).</div>
+                                    <div style="margin-top:4px; font-size:0.875rem;">Welcome to the AI Squad Chat room. Select a target Brain/Workspace above, then type a goal or mention an agent (@orchestrator, @developer, @qa, @architect, @oracle).</div>
                                 </div>
                             </div>
                         </div>
@@ -262,8 +307,10 @@ class SquadAgentMFE extends BaseElementClass {
                             <span class="openmfe-chip agent-chip" data-tag="@architect ">@architect</span>
                             <span class="openmfe-chip agent-chip" data-tag="@fleetcommander ">@fleetcommander</span>
                             <span class="openmfe-chip agent-chip" data-tag="@sentinel ">@sentinel</span>
-                            <span class="openmfe-chip agent-chip" data-tag="@trader ">@trader</span>
-                            <span class="openmfe-chip agent-chip" data-tag="@analyst ">@analyst</span>
+                            <span class="openmfe-chip agent-chip" data-tag="@oracle ">@oracle</span>
+                            <span class="openmfe-chip agent-chip" data-tag="@docindexer ">@docindexer</span>
+                            <span class="openmfe-chip agent-chip" data-tag="@codeindexer ">@codeindexer</span>
+                            <span class="openmfe-chip agent-chip" data-tag="@autorepair ">@autorepair</span>
                         </div>
 
                         <div style="display:flex; gap:8px; padding:12px 14px; border-top:1px solid var(--color-border-subtle, rgba(255,255,255,0.08));">
@@ -292,8 +339,11 @@ class SquadAgentMFE extends BaseElementClass {
                         <div class="openmfe-card__header">
                             <h4 class="openmfe-card__title"><i class="fa fa-cogs"></i> Subcommand Execution</h4>
                         </div>
-                        <div class="openmfe-card__body" id="commands-list" style="display:flex; flex-direction:column; gap:8px; max-height:280px; overflow-y:auto;">
-                            <div style="color:var(--color-text-muted, #94a3b8); font-size:0.8125rem;">Loading command manifest...</div>
+                        <div class="openmfe-card__body" style="display:flex; flex-direction:column; gap:8px;">
+                            <input type="text" id="cmd-args-input" class="openmfe-form-input" placeholder="Optional CLI args (e.g., --fleet or --repo web-interface)..." style="font-size:0.8125rem;">
+                            <div id="commands-list" style="display:flex; flex-direction:column; gap:8px; max-height:260px; overflow-y:auto;">
+                                <div style="color:var(--color-text-muted, #94a3b8); font-size:0.8125rem;">Loading command manifest...</div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -332,7 +382,10 @@ class SquadAgentMFE extends BaseElementClass {
             sessionList: this.querySelector('#session-list'),
             currentSessionLabel: this.querySelector('#current-session-label'),
             chatLiveStatus: this.querySelector('#chat-live-status'),
-            brainBadge: this.querySelector('#chat-brain-badge')
+            brainBadge: this.querySelector('#chat-brain-badge'),
+            brainSelector: this.querySelector('#brain-selector'),
+            reloadBrainsBtn: this.querySelector('#reload-brains-btn'),
+            cmdArgsInput: this.querySelector('#cmd-args-input')
         };
     }
 
@@ -340,6 +393,15 @@ class SquadAgentMFE extends BaseElementClass {
         this.querySelectorAll('#squad-tabs-bar .openmfe-tab-btn').forEach(btn => {
             btn.addEventListener('click', () => this.switchTab(btn.dataset.tab));
         });
+
+        if (this.dom.brainSelector) {
+            this.dom.brainSelector.addEventListener('change', (e) => {
+                this.switchBrain(e.target.value);
+            });
+        }
+        if (this.dom.reloadBrainsBtn) {
+            this.dom.reloadBrainsBtn.addEventListener('click', () => this.reloadBrains());
+        }
 
         const clearBtn = this.querySelector('#btn-clear-term');
         if (clearBtn && this.dom.terminalBody) {
@@ -452,9 +514,11 @@ class SquadAgentMFE extends BaseElementClass {
         }
         if (this.eventSource) this.eventSource.close();
         if (this.dom.terminalBody) this.dom.terminalBody.innerHTML = '';
-        this.printTerminalLine(`[SYSTEM] Connecting to stream for subcommand "${cmdName}"...`);
+        const rawArgs = this.dom.cmdArgsInput ? this.dom.cmdArgsInput.value.trim() : '';
+        const query = rawArgs ? `?args=${encodeURIComponent(rawArgs)}` : '';
+        this.printTerminalLine(`[SYSTEM] Connecting to stream for subcommand "${cmdName}${rawArgs ? ' ' + rawArgs : ''}"...`);
 
-        this.eventSource = new EventSource(`${this.baseUrl}/api/v1/squad/run/${encodeURIComponent(cmdName)}`);
+        this.eventSource = new EventSource(`${this.baseUrl}/api/v1/squad/run/${encodeURIComponent(cmdName)}${query}`);
         this.eventSource.onmessage = (event) => {
             this.printTerminalLine(event.data);
         };
@@ -477,14 +541,16 @@ class SquadAgentMFE extends BaseElementClass {
     }
 
     async loadChatHistory(sessionId) {
-        const res = await this.apiFetchRaw(`/api/v1/squad/chat/${encodeURIComponent(sessionId)}`);
+        const activeBrain = this.selectedBrainId || this.statusData.brain_id || '';
+        const brainQuery = activeBrain ? `?brain_id=${encodeURIComponent(activeBrain)}` : '';
+        const res = await this.apiFetchRaw(`/api/v1/squad/chat/${encodeURIComponent(sessionId)}${brainQuery}`);
         const chatMessages = this.dom.chatMessages;
         if (!res.ok || !res.data || !chatMessages) return;
         chatMessages.innerHTML = `
             <div class="openmfe-chat-bubble">
                 <div>
                     <div style="font-size:0.75rem; font-weight:700; color:var(--color-text-muted, #94a3b8);">SYSTEM</div>
-                    <div style="margin-top:4px; font-size:0.875rem;">Session <strong>${this.escapeHTML(sessionId)}</strong> loaded. Ask the squad to implement, test, or review code.</div>
+                    <div style="margin-top:4px; font-size:0.875rem;">Session <strong>${this.escapeHTML(sessionId)}</strong> loaded (${this.escapeHTML(activeBrain || 'obsidian-brain')}). Ask the squad to implement, test, or review code.</div>
                 </div>
             </div>`;
         if (res.data.success && Array.isArray(res.data.history)) {
@@ -494,7 +560,9 @@ class SquadAgentMFE extends BaseElementClass {
 
     startChatStream(sessionId) {
         if (this.chatEventSource) this.chatEventSource.close();
-        this.chatEventSource = new EventSource(`${this.baseUrl}/api/v1/squad/chat/stream/${encodeURIComponent(sessionId)}`);
+        const activeBrain = this.selectedBrainId || this.statusData.brain_id || '';
+        const brainQuery = activeBrain ? `?brain_id=${encodeURIComponent(activeBrain)}` : '';
+        this.chatEventSource = new EventSource(`${this.baseUrl}/api/v1/squad/chat/stream/${encodeURIComponent(sessionId)}${brainQuery}`);
         this.chatEventSource.onmessage = (event) => {
             try {
                 const msg = JSON.parse(event.data);
@@ -532,12 +600,26 @@ class SquadAgentMFE extends BaseElementClass {
         this.setProcessingState(true);
         this.appendChatMessage({ id: msgId, sender: 'user', content: text, status: 'sending' });
 
+        const activeBrain = this.selectedBrainId || this.statusData.brain_id || undefined;
+        const brainEntry = this.getSelectedBrainEntry();
+        const payload = {
+            message: text,
+            brain_id: activeBrain
+        };
+        if (brainEntry && !brainEntry.is_primary) {
+            payload.task_context = {
+                target_brain_id: brainEntry.brain_id,
+                target_workspace_path: brainEntry.workspace_path,
+                target_vault_path: brainEntry.vault_path,
+                workspace_kind: brainEntry.workspace_kind || 'domain_brain',
+                fleet_mode: 'docker',
+                handoff_hops: 0
+            };
+        }
+
         const res = await this.apiFetchRaw(`/api/v1/squad/chat/${encodeURIComponent(this.activeSessionId)}`, {
             method: 'POST',
-            body: JSON.stringify({
-                message: text,
-                brain_id: this.statusData.brain_id || undefined
-            })
+            body: JSON.stringify(payload)
         });
 
         if (res.ok) {
@@ -706,26 +788,46 @@ class SquadAgentMFE extends BaseElementClass {
             list.innerHTML = '';
             this.commands.forEach(cmd => {
                 if (cmd.name === 'squad-agent') return;
+                const restAllowed = cmd.allowed_over_rest !== false;
                 const item = document.createElement('div');
                 item.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 10px; border:1px solid var(--color-border-subtle, rgba(255,255,255,0.08)); border-radius:6px;';
                 item.innerHTML = `
                     <div style="min-width:0;">
-                        <div style="font-weight:600; font-family:var(--font-mono, monospace); font-size:0.8125rem;">${this.escapeHTML(cmd.name)}</div>
+                        <div style="font-weight:600; font-family:var(--font-mono, monospace); font-size:0.8125rem; display:flex; align-items:center; gap:6px;">
+                            <span>${this.escapeHTML(cmd.name)}</span>
+                            ${restAllowed ? '' : '<span class="openmfe-badge openmfe-badge--offline" style="font-size:0.65rem;">CLI only</span>'}
+                        </div>
                         <div style="font-size:0.75rem; color:var(--color-text-muted, #94a3b8);">${this.escapeHTML(cmd.description || '')}</div>
                     </div>
-                    <button type="button" class="openmfe-btn openmfe-btn--sm openmfe-btn--primary cmd-run-btn" data-cmd="${this.escapeHTML(cmd.name)}" ${!isGhConfigured ? 'disabled' : ''}>Execute</button>`;
+                    <button type="button" class="openmfe-btn openmfe-btn--sm ${restAllowed ? 'openmfe-btn--primary' : 'openmfe-btn--outline'} cmd-run-btn" data-cmd="${this.escapeHTML(cmd.name)}" ${(!isGhConfigured || !restAllowed) ? 'disabled' : ''} title="${restAllowed ? 'Run via REST SSE stream' : `Run via CLI: python3 main.py ${this.escapeHTML(cmd.name)}`}">${restAllowed ? 'Execute' : 'CLI Only'}</button>`;
                 list.appendChild(item);
             });
             if (isGhConfigured) {
-                list.querySelectorAll('.cmd-run-btn').forEach(btn => {
+                list.querySelectorAll('.cmd-run-btn:not([disabled])').forEach(btn => {
                     btn.addEventListener('click', () => this.runCommand(btn.dataset.cmd));
                 });
             }
         }
 
-        if (this.dom.brainBadge && this.statusData.brain_id) {
-            const brain = this.escapeHTML(this.statusData.brain_id);
-            this.dom.brainBadge.textContent = brain === 'obsidian-brain' ? 'Brain: obsidian-brain (root)' : `Brain: ${brain}`;
+        if (this.dom.brainSelector && this.brains.length > 0) {
+            const activeBrain = this.selectedBrainId || this.statusData.brain_id || 'obsidian-brain';
+            this.dom.brainSelector.innerHTML = this.brains.map(b => {
+                const suffix = b.is_primary ? ' (root)' : (b.workspace_kind === 'external_repo' ? ' (external repo)' : ' (brain)');
+                const selected = b.brain_id === activeBrain ? ' selected' : '';
+                return `<option value="${this.escapeHTML(b.brain_id)}"${selected}>${this.escapeHTML(b.brain_id)}${suffix}</option>`;
+            }).join('');
+        }
+        if (this.dom.reloadBrainsBtn) {
+            this.dom.reloadBrainsBtn.disabled = !isGhConfigured;
+        }
+
+        const displayBrain = this.selectedBrainId || this.statusData.brain_id;
+        if (this.dom.brainBadge && displayBrain) {
+            const brainEntry = this.getSelectedBrainEntry();
+            const label = brainEntry && brainEntry.workspace_kind === 'external_repo'
+                ? `Repo: ${this.escapeHTML(displayBrain)}`
+                : (displayBrain === 'obsidian-brain' ? 'Brain: obsidian-brain (root)' : `Brain: ${this.escapeHTML(displayBrain)}`);
+            this.dom.brainBadge.textContent = label;
         }
         this.setProcessingState(this.isProcessing);
     }

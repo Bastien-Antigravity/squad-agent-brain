@@ -331,9 +331,10 @@ class CommandController(Command):
         except Exception as e:
             return False, str(e)
 
-    def list_commands(self) -> List[Dict[str, str]]:
-        """Returns a list of available subcommands and their descriptions."""
+    def list_commands(self) -> List[Dict[str, Any]]:
+        """Returns a list of available subcommands, descriptions, and REST allowlist flags."""
         from main import COMMANDS_MAP
+        from src.rest.rest_handler import SAFE_REST_COMMANDS
         descriptions = {
             "squad-agent": "Launches the persistent background agent daemon and WebSocket/REST API web services to orchestrate the AI squad.",
             "convert-agents": "Compiles raw markdown persona templates from the KMS/Nexus vaults into standardized Gemini skills definitions.",
@@ -370,9 +371,112 @@ class CommandController(Command):
             "controller": "Invokes command router execution, handling direct subprocess spawning and command outputs."
         }
         return [
-            {"name": cmd, "description": descriptions.get(cmd, "Custom subcommand")}
+            {
+                "name": cmd,
+                "description": descriptions.get(cmd, "Custom subcommand"),
+                "allowed_over_rest": cmd in SAFE_REST_COMMANDS,
+            }
             for cmd in sorted(COMMANDS_MAP.keys())
         ]
+
+    # -----------------------------------------------------------------------------------------------
+
+    def list_brains(self) -> List[Dict[str, Any]]:
+        """Lists the primary brain and all discovered domain brains or external repositories."""
+        from src.agents.workspace_discovery import (
+            discover_registered_domain_workspaces,
+            is_bastien_compliant_workspace,
+        )
+        from src.lib.orchestration_lib import resolve_vault_and_workspace
+
+        central_vault, central_ws = resolve_vault_and_workspace(__file__)
+        central_ws_resolved = central_ws.resolve()
+        primary_id = self.brain_id or "obsidian-brain"
+        brains: List[Dict[str, Any]] = [
+            {
+                "brain_id": primary_id,
+                "workspace_path": str(central_ws_resolved),
+                "vault_path": str(central_vault.resolve()),
+                "workspace_kind": "primary_brain",
+                "bastien_compliant": True,
+                "is_primary": True,
+                "domain_agents": [],
+            }
+        ]
+        discovered = discover_registered_domain_workspaces(
+            central_vault_root=central_vault.resolve(),
+            central_workspace_root=central_ws_resolved,
+            logger=self.logger,
+        )
+        for entry in discovered:
+            bid = entry["brain_id"]
+            ws_path = entry["workspace_path"]
+            domain_roles = sorted({
+                getattr(agent, "role_name", "")
+                for agent in self.agents
+                if getattr(agent, "target_brain_id", None) == bid and getattr(agent, "role_name", "")
+            })
+            brains.append({
+                "brain_id": bid,
+                "workspace_path": str(ws_path),
+                "vault_path": str(entry["vault_path"]),
+                "workspace_kind": entry.get("workspace_kind", "domain_brain"),
+                "bastien_compliant": is_bastien_compliant_workspace(
+                    workspace_path=ws_path,
+                    central_workspace_root=central_ws_resolved,
+                ),
+                "is_primary": False,
+                "domain_agents": domain_roles,
+            })
+        return brains
+
+    # -----------------------------------------------------------------------------------------------
+
+    async def reload_domain_brains(self) -> Dict[str, Any]:
+        """Dynamically discovers and starts any newly added domain agents without restarting the daemon."""
+        from src.core.start_squad import discover_domain_agents
+        from src.lib.orchestration_lib import resolve_vault_and_workspace
+
+        central_vault, central_ws = resolve_vault_and_workspace(__file__)
+        added_keys: List[str] = []
+        bus = getattr(self, "event_bus", None)
+        if bus is not None:
+            existing_pairs = {
+                (getattr(a, "target_brain_id", None), getattr(a, "role_name", None))
+                for a in self.agents
+            }
+            discovered_agents = discover_domain_agents(
+                bus=bus,
+                logger=self.logger,
+                central_vault_root=central_vault.resolve(),
+                central_workspace_root=central_ws.resolve(),
+                config=self.config,
+                pg_pool=self.pool,
+            )
+            for agent in discovered_agents:
+                pair = (getattr(agent, "target_brain_id", None), getattr(agent, "role_name", None))
+                if pair in existing_pairs:
+                    continue
+                state_key = f"{pair[0]}:{pair[1]}"
+                self.agent_states[state_key] = "starting"
+                try:
+                    await agent.start()
+                    if getattr(agent, "running", False):
+                        self.agent_states[state_key] = "ready"
+                        self.agents.append(agent)
+                        existing_pairs.add(pair)
+                        added_keys.append(state_key)
+                    else:
+                        self.agent_states[state_key] = "failed"
+                except Exception as exc:
+                    self.agent_states[state_key] = "failed"
+                    self.logger.error(f"{self.Name} : Failed starting reloaded domain agent '{state_key}': {exc}")
+
+        return {
+            "brains": self.list_brains(),
+            "added_agents": added_keys,
+            "total_agents": len(self.agents),
+        }
 
     async def run_subcommand_async(self, cmd_name: str, args: List[str]) -> tuple[bool, str]:
         """Triggers a subcommand in a non-blocking background task."""

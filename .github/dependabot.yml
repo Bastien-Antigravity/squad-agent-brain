@@ -1,3 +1,5 @@
+# [FLEET-ARCHITECT] Standardized Dependabot
+# Sync-ID: 2026-12-24-GLOBAL-002
 version: 2
 updates:
   - package-ecosystem: "github-actions"

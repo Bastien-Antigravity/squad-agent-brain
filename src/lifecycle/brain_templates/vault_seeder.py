@@ -642,8 +642,6 @@ services:
       - TS_IP=timescale-db
       - TS_PORT=5432
       - TS_DBNAME=${{DB_NAME:-obsidiandb}}
-      - TS_USER=${{DB_USER:-dbuser}}
-      - TS_PASSWORD=${{DB_PASSWORD:-dbuser}}
       - NATS_IP=nats-server
       - NATS_PORT=4222
       - RG_IP=rag-engine
@@ -653,17 +651,19 @@ services:
       - RG_REST_PORT=8093
       - WB_IP=web-interface
       - WB_PORT=5000
+      - LD_PRELOAD=/usr/local/lib/libunilog.so
+      - LIBUNILOG_PATH=/usr/local/lib/libunilog.so
       - BASTIEN_PRIVATE_KEY_PATH=/etc/bastien/private.pem
-      - GEMINI_API_KEY=${{GEMINI_API_KEY:-}}
-      - GEMINI_MODEL=${{GEMINI_MODEL:-gemini-3.8-flash}}
-      - DISCORD_BOT_TOKEN=${{DISCORD_BOT_TOKEN:-}}
-      - DISCORD_CHANNEL_ID=${{DISCORD_CHANNEL_ID:-}}
+      - BASTIEN_TLS_DIR=/etc/bastien/tls
     volumes:
       - ${{WORKSPACE_ROOT:-..}}:/workspace:rw
       - ./:/app/brain:rw
       - ./standalone.yaml:/app/standalone.yaml:ro
       - ./standalone.yaml:/app/brain/standalone.yaml:ro
       - ${{BASTIEN_PRIVATE_KEY_PATH:-/etc/bastien/private.pem}}:/etc/bastien/private.pem:ro
+      - ${{BASTIEN_TLS_DIR:-/etc/bastien/tls}}/ca.crt:/etc/bastien/tls/ca.crt:ro
+      - ${{BASTIEN_TLS_DIR:-/etc/bastien/tls}}/squad-agent.crt:/etc/bastien/tls/squad-agent.crt:ro
+      - ${{BASTIEN_TLS_DIR:-/etc/bastien/tls}}/squad-agent.key:/etc/bastien/tls/squad-agent.key:ro
     networks:
       - teleremote-network
     labels:

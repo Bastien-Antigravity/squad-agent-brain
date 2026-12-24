@@ -155,6 +155,28 @@ def _resolve_owner_repo(*, commander: typeAny, repo_path: pathlibPath, remote_hi
 # -----------------------------------------------------------------------------------------------
 
 
+def _lookup_squad_github_cfg(*, config: typeAny) -> typeDict[str, typeAny]:
+    """Returns the capabilities.squad_agent.github mapping from AppConfig when present."""
+    if config is None:
+        return {}
+    get_cap = getattr(config, "get_capability", None)
+    if callable(get_cap):
+        sa_cap = get_cap("squad_agent")
+        if isinstance(sa_cap, dict):
+            gh_cfg = sa_cap.get("github", {})
+            if isinstance(gh_cfg, dict):
+                return gh_cfg
+    cfg_data = getattr(config, "data", None)
+    if isinstance(cfg_data, dict):
+        gh_cfg = cfg_data.get("capabilities", {}).get("squad_agent", {}).get("github", {})
+        if isinstance(gh_cfg, dict):
+            return gh_cfg
+    return {}
+
+
+# -----------------------------------------------------------------------------------------------
+
+
 def _resolve_github_api_token(*, commander: typeAny) -> str:
     """Resolves a GitHub API bearer token from OS environment or validated AppConfig, decrypting ENC(...)."""
     raw = (
@@ -165,15 +187,27 @@ def _resolve_github_api_token(*, commander: typeAny) -> str:
     ).strip()
 
     if not raw and commander.config is not None:
-        cfg_data = getattr(commander.config, "data", None)
-        if isinstance(cfg_data, dict):
-            gh_cfg = cfg_data.get("capabilities", {}).get("squad_agent", {}).get("github", {})
-            if isinstance(gh_cfg, dict):
-                raw = str(gh_cfg.get("token") or gh_cfg.get("ghcr_token") or "").strip()
+        gh_cfg = _lookup_squad_github_cfg(config=commander.config)
+        raw = str(gh_cfg.get("token") or gh_cfg.get("ghcr_token") or "").strip()
 
     if raw.startswith("ENC(") and commander.config is not None:
         raw = commander.config.decrypt_secret(raw)
     return raw
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def _resolve_github_git_user(*, commander: typeAny) -> str:
+    """Resolves the GitHub username from OS environment or validated AppConfig, decrypting ENC(...)."""
+    raw = (osEnviron.get("GITHUB_USER") or osEnviron.get("GH_USER") or "").strip()
+    if not raw and commander.config is not None:
+        gh_cfg = _lookup_squad_github_cfg(config=commander.config)
+        raw = str(gh_cfg.get("user") or "").strip()
+
+    if raw.startswith("ENC(") and commander.config is not None:
+        raw = commander.config.decrypt_secret(raw)
+    return raw or "Bastien-Antigravity"
 
 
 # -----------------------------------------------------------------------------------------------

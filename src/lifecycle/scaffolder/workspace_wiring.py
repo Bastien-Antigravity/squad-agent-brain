@@ -23,7 +23,9 @@ from os import environ as osEnviron
 from os.path import relpath as osPathRelpath
 from pathlib import Path as pathPath
 from re import DOTALL as reDotAll, findall as reFindall, search as reSearch, sub as reSub
+from subprocess import run as subprocessRun
 from typing import Any as typeAny, List as typeList, Optional as typeOptional, Set as typeSet
+from yaml import safe_dump as yamlSafeDump, safe_load as yamlSafeLoad
 
 # -----------------------------------------------------------------------------------------------
 
@@ -306,6 +308,43 @@ def _to_pascal_case(name: str) -> str:
 # -----------------------------------------------------------------------------------------------
 
 
+def ensure_git_repo_initialized(target_dir: pathPath, dry_run: bool = False) -> None:
+    """Initializes a Git repository on the canonical 'develop' branch when missing."""
+    if dry_run or not target_dir.is_dir() or (target_dir / ".git").exists():
+        return
+    try:
+        res = subprocessRun(
+            ["git", "init", "-b", "develop"],
+            cwd=str(target_dir),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode != 0:
+            subprocessRun(
+                ["git", "init"],
+                cwd=str(target_dir),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=True,
+            )
+            subprocessRun(
+                ["git", "symbolic-ref", "HEAD", "refs/heads/develop"],
+                cwd=str(target_dir),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=True,
+            )
+        _get_logger().info(f"Scaffolder : 🌿 Initialized Git repository on branch 'develop' in {target_dir}")
+    except Exception as exc:
+        _get_logger().warning(f"Scaffolder : Could not initialize Git repository in {target_dir}: {exc}")
+
+
+# -----------------------------------------------------------------------------------------------
+
+
 def register_sandbox_service(
     brain_dir: pathPath,
     target_dir: pathPath,
@@ -403,3 +442,35 @@ def register_sandbox_service(
                 reg_file.write_text(jsonDumps(reg_data, indent=2) + "\n", encoding="utf-8")
         except Exception as e:
             _get_logger().warning(f"Scaffolder : Sandbox service-registry update skipped: {e}")
+
+    domain_compose = brain_dir.parent / "docker-compose.yaml"
+    if target_dir.parent == brain_dir.parent and not domain_compose.is_symlink():
+        try:
+            compose_data = yamlSafeLoad(domain_compose.read_text(encoding="utf-8")) or {}
+            if isinstance(compose_data, dict):
+                services_map = compose_data.get("services")
+                if not isinstance(services_map, dict):
+                    services_map = {}
+                    compose_data["services"] = services_map
+                if name not in services_map:
+                    services_map[name] = {
+                        "build": {
+                            "context": f"./{name}",
+                            "dockerfile": "Dockerfile",
+                        },
+                        "image": f"ghcr.io/bastien-antigravity/{name}:${{TAG:-develop}}",
+                        "container_name": name,
+                        "restart": "unless-stopped",
+                        "ports": [f"${{HOST_IP:-127.0.0.2}}:{port}:{port}"],
+                        "volumes": [f"./standalone.yaml:/{name}/standalone.yaml:ro"],
+                        "networks": ["teleremote-network"],
+                    }
+                    domain_compose.write_text(
+                        yamlSafeDump(compose_data, sort_keys=False, default_flow_style=False),
+                        encoding="utf-8",
+                    )
+                    _get_logger().info(f"Scaffolder : 🐳 Registered container service '{name}' in {domain_compose}")
+        except FileNotFoundError:
+            _get_logger().debug(f"Scaffolder : No external domain docker-compose.yaml at {domain_compose}")
+        except Exception as exc:
+            _get_logger().warning(f"Scaffolder : External domain docker-compose update skipped: {exc}")

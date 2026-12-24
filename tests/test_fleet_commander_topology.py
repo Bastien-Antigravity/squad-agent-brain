@@ -561,3 +561,70 @@ class TestFleetCommanderTopology(unittest.TestCase):
             text=True,
         ).stdout
         self.assertIn("?? unstaged.txt", remaining_status)
+
+    # -----------------------------------------------------------------------------------------------
+
+    def test_run_command_injects_github_extraheader_without_terminal_prompt(self) -> None:
+        """FleetCommander._run_command configures GIT_TERMINAL_PROMPT=0 and GitHub basic auth header natively from AppConfig/env."""
+        import base64
+        import os
+
+        captured = {}
+
+        class _FakeResult:
+            stdout = "ok\n"
+
+        def _fake_subprocess_run(cmd_list, **kwargs):
+            captured["cmd"] = list(cmd_list)
+            captured["env"] = dict(kwargs.get("env", {}))
+            return _FakeResult()
+
+        class _FakeConfig:
+            def get_capability(self, name):
+                if name == "squad_agent":
+                    return {"github": {"user": "ENC(enc-user)", "token": "ENC(enc-tok)"}}
+                return {}
+
+            def decrypt_secret(self, raw):
+                if raw == "ENC(enc-user)":
+                    return "Bastien-Antigravity"
+                if raw == "ENC(enc-tok)":
+                    return "dummy-test-token-value"
+                return raw
+
+        cmdr = FleetCommander(str(self.tmp_dir), config=_FakeConfig(), dry_run=True, target_repo="sample-svc")
+
+        clean_env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_USER", "GH_USER", "GITHUB_TOKEN", "GH_TOKEN", "GHCR_TOKEN")}
+        with patch.dict("src.fleet.github_sync.osEnviron", clean_env, clear=True), \
+             patch("src.fleet.fleet_commander.subprocessRun", side_effect=_fake_subprocess_run):
+            out, err = cmdr._run_command(["git", "push", "origin", "develop"], str(self.tmp_dir))
+
+        self.assertEqual(out, "ok")
+        self.assertIsNone(err)
+        self.assertEqual(captured["env"].get("GIT_TERMINAL_PROMPT"), "0")
+        expected_b64 = base64.b64encode(b"Bastien-Antigravity:dummy-test-token-value").decode("ascii")
+        self.assertEqual(
+            captured["cmd"],
+            [
+                "git",
+                "-c",
+                f"http.https://github.com/.extraheader=AUTHORIZATION: basic {expected_b64}",
+                "push",
+                "origin",
+                "develop",
+            ],
+        )
+
+        captured.clear()
+        with patch.dict("src.fleet.github_sync.osEnviron", clean_env, clear=True), \
+             patch("src.fleet.fleet_commander.subprocessRun", side_effect=_fake_subprocess_run):
+            go_out, go_err = cmdr._run_command(
+                ["go", "get", "github.com/Bastien-Antigravity/web-interface@abc123"],
+                str(self.tmp_dir),
+            )
+
+        self.assertEqual(go_out, "ok")
+        self.assertIsNone(go_err)
+        self.assertEqual(captured["env"].get("GIT_CONFIG_COUNT"), "1")
+        self.assertEqual(captured["env"].get("GIT_CONFIG_KEY_0"), "http.https://github.com/.extraheader")
+        self.assertEqual(captured["env"].get("GIT_CONFIG_VALUE_0"), f"AUTHORIZATION: basic {expected_b64}")

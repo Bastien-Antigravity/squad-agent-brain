@@ -56,6 +56,7 @@ from src.auditing.debloat_audit import (
     run_debloat_audit,
 )
 from src.auditing.validate_compliance import ComplianceAuditor
+from src.fleet.ci_preflight import run_repo_ci_preflight
 
 # -----------------------------------------------------------------------------------------------
 
@@ -179,6 +180,38 @@ def _run_secret_leak_gate(
 # -----------------------------------------------------------------------------------------------
 
 
+def _run_unit_tests_gate(
+    *,
+    workspace_root: pathPath,
+    repo_paths: typeList[pathPath],
+) -> typeDict[str, typeAny]:
+    """Runs CI-aligned polyglot unit tests across target repositories via ci_preflight."""
+    errors: typeList[typeDict[str, typeAny]] = []
+    advisories: typeList[typeDict[str, typeAny]] = []
+    suites_run = 0
+    for rp in repo_paths:
+        res = run_repo_ci_preflight(
+            repo_path=rp,
+            repo_name=rp.name,
+            workspace_root=workspace_root,
+        )
+        suites_run += int(res.get("suites_run", 0))
+        errors.extend(res.get("errors", []))
+        advisories.extend(res.get("advisories", []))
+    return {
+        "status": "pass" if len(errors) == 0 else "fail",
+        "repos_audited": len(repo_paths),
+        "suites_run": suites_run,
+        "total_errors": len(errors),
+        "total_advisories": len(advisories),
+        "errors": errors,
+        "advisories": advisories,
+    }
+
+
+# -----------------------------------------------------------------------------------------------
+
+
 def run_fleet_audit(
     *,
     target: typeOptional[pathPath] = None,
@@ -186,6 +219,7 @@ def run_fleet_audit(
     diff_only: bool = False,
     full_debloat: bool = False,
     include_unreachable: bool = False,
+    with_tests: bool = False,
 ) -> typeDict[str, typeAny]:
     """Orchestrates all 5 mechanical audit gates and aggregates pass/fail counts."""
     vault_root, workspace_root = resolve_vault_and_workspace(__file__)
@@ -225,6 +259,11 @@ def run_fleet_audit(
         "toolbox": toolbox_res,
         "secret_leakage": secret_res,
     }
+    if with_tests:
+        gates["unit_tests"] = _run_unit_tests_gate(
+            workspace_root=workspace_root,
+            repo_paths=repo_paths,
+        )
     total_errors = sum(int(g.get("total_errors", 0)) for g in gates.values())
     total_advisories = sum(int(g.get("total_advisories", 0)) for g in gates.values())
 
@@ -268,6 +307,7 @@ def main() -> None:
     parser.add_argument("--diff", action="store_true", help="Restrict Python unused-import/local checks strictly to modified files")
     parser.add_argument("--full-debloat", action="store_true", help="Disable baseline differential filter in debloat-audit")
     parser.add_argument("--unreachable", action="store_true", help="Include Go whole-program RTA deadcode advisory scan")
+    parser.add_argument("--with-tests", action="store_true", help="Execute CI-aligned polyglot unit tests (Go -race, pytest exit-5 guard, Cargo --locked, CTest)")
     parser.add_argument("--json", "-j", action="store_true", help="Emit pure JSON output on stdout")
     args = parser.parse_args()
 
@@ -290,6 +330,7 @@ def main() -> None:
         diff_only=args.diff,
         full_debloat=args.full_debloat,
         include_unreachable=args.unreachable,
+        with_tests=args.with_tests,
     )
 
     if args.json:
@@ -304,14 +345,16 @@ def main() -> None:
         f"Total Errors: {report['total_errors']} | Advisories: {report['total_advisories']}\n"
     )
 
-    gate_labels = (
+    gate_labels = [
         ("compliance", "1. Code Compliance (validate-compliance)"),
         ("dead_code", "2. Polyglot Dead Code (audit-dead-code)"),
         ("debloat", "3. Debloat Sentinel (debloat-audit)"),
         ("architecture", "4. Big-Picture Architecture (audit-architecture)"),
         ("toolbox", "5. Microservice-Toolbox Governance (audit-toolbox)"),
         ("secret_leakage", "6. Secret & Credential Hygiene (audit-secret-leakage)"),
-    )
+    ]
+    if "unit_tests" in report["gates"]:
+        gate_labels.append(("unit_tests", "7. CI-Aligned Polyglot Unit Tests (ci-preflight)"))
     for key, label in gate_labels:
         gdata = report["gates"][key]
         icon = "✅" if gdata["total_errors"] == 0 else "❌"

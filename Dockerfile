@@ -38,6 +38,9 @@ RUN --mount=type=secret,id=fleet_token \
     (cd /workspace/distributed-config && retry go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libdistconf.so ./cmd/libdistconf) && \
     (cd /workspace/safe-socket && retry go mod download && go mod verify && CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -v -buildmode=c-shared -o /workspace/libsafesocket.so ./cmd/libsafesocket)
 
+# === RUST TOOLCHAIN STAGE ===
+FROM rust:1.91-slim-bookworm AS rust-toolchain
+
 # === PYTHON RUNTIME STAGE ===
 FROM python:3.12-slim-bookworm
 
@@ -45,10 +48,20 @@ WORKDIR /app
 
 LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/squad-agent-brain"
 
-# Install system runtime dependencies
+# Install polyglot system runtime & verification dependencies (Python, C/C++, Go, Rust, Protobuf, Cap'n Proto)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential git netcat-openbsd \
-    && rm -rf /var/lib/apt/lists/*
+    build-essential cmake git netcat-openbsd protobuf-compiler capnproto ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && git config --system --add safe.directory '*'
+
+# Copy Go and Rust toolchains so autonomous agents & AutoRepair can run go test / cargo check inside Docker
+COPY --from=go-builder /usr/local/go /usr/local/go
+COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo
+COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup
+
+ENV RUSTUP_HOME=/usr/local/rustup
+ENV CARGO_HOME=/usr/local/cargo
+ENV PATH="/usr/local/go/bin:/usr/local/cargo/bin:${PATH}"
 
 # Install compiled FFI shared libraries and ecosystem Python packages from builder stage
 COPY --from=go-builder /workspace/libunilog.so /usr/local/lib/libunilog.so

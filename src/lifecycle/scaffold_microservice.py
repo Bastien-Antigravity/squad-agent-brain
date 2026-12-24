@@ -27,6 +27,7 @@ from src.lifecycle.scaffolder import (
     _is_external_domain_workspace,
     create_file,
     create_symlink,
+    ensure_git_repo_initialized,
     generate_bdd_spec,
     generate_common_files,
     generate_cpp_scaffold,
@@ -129,8 +130,9 @@ def main() -> None:
     elif lang == "cpp":
         generate_cpp_scaffold(target_dir, name, port, desc, dry_run, layer=layer, brain_name=brain_dir.name)
 
-    # 2. Generate common ecosystem files
+    # 2. Generate common ecosystem files & initialize git branch 'develop'
     generate_common_files(target_dir, name, lang, port, desc, dry_run, layer=layer, fleet_mode=args.fleet_mode)
+    ensure_git_repo_initialized(target_dir, dry_run=dry_run)
 
     # 3. Generate BDD specification stub & 06-Microservices/<name>.md
     generate_bdd_spec(brain_dir, name, desc, dry_run)

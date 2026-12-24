@@ -225,7 +225,14 @@ class Sovereignty:
         if target_path is None:
             return
         parts = target_path.parts
-        in_role_prompts = "Role-Prompts" in parts
+        in_role_prompts = (
+            "Role-Prompts" in parts
+            and (
+                file_name.startswith("Prompt-")
+                or file_name.endswith("-Specialist.md")
+                or file_name == "Mister-Straight-to-Goal.md"
+            )
+        )
         in_agent_skills = ".agents" in parts and "skills" in parts and target_path.name == "SKILL.md"
         if in_role_prompts or in_agent_skills:
             if "[SCAN]" not in content:
@@ -300,11 +307,13 @@ class Sovereignty:
             return False
 
         try:
-            if path.is_file() and path.suffix == ".md":
+            if path.suffix == ".md":
                 with open(path, 'r', encoding='utf-8', errors='ignore') as f:
                     head = f.read(1000)
                     if '#ai/ignore' in head:
                         return True
+        except (FileNotFoundError, IsADirectoryError):
+            return False
         except OSError as exc:
             self.log_warning(f"Firewall header inspection skipped for {path}: {exc}")
         return False

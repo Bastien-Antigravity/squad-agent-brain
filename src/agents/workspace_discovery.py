@@ -110,6 +110,143 @@ def _parse_extra_workspaces_env(raw_extra: str) -> typeList[str]:
 # -----------------------------------------------------------------------------------------------
 
 
+def translate_workspace_path(
+    *,
+    raw_path: pathPath,
+    central_workspace_root: typeOptional[pathPath] = None,
+) -> pathPath:
+    """
+    Translates workspace/vault paths bidirectionally between host paths (e.g.
+    /Users/.../workspaces/<ws>) and container mounts (/workspaces/<ws>, /workspace/...)
+    when the literal path does not exist in the current runtime.
+    """
+    candidate = pathPath(raw_path).expanduser()
+    if candidate.exists():
+        return candidate.resolve()
+
+    raw_parts = candidate.parts
+    extra_dir_raw = osGetenv("EXTRA_WORKSPACES_DIR", "").strip()
+    if extra_dir_raw:
+        extra_dir = pathPath(extra_dir_raw).resolve()
+        if extra_dir.is_dir():
+            if "workspaces" in raw_parts:
+                ws_idx = len(raw_parts) - 1 - list(reversed(raw_parts)).index("workspaces")
+                suffix = raw_parts[ws_idx + 1:]
+                if suffix:
+                    mapped = extra_dir.joinpath(*suffix).resolve()
+                    if mapped.exists():
+                        return mapped
+            if len(raw_parts) >= 2:
+                two_seg = (extra_dir / candidate.parent.name / candidate.name).resolve()
+                if two_seg.exists():
+                    return two_seg
+            if candidate.name:
+                one_seg = (extra_dir / candidate.name).resolve()
+                if one_seg.exists():
+                    return one_seg
+
+    if central_workspace_root is not None:
+        central_ws = pathPath(central_workspace_root).resolve()
+        if len(raw_parts) >= 3 and raw_parts[0] == "/" and raw_parts[1] == "workspaces":
+            host_mapped = (central_ws / "docker-deployment" / "workspaces").joinpath(*raw_parts[2:]).resolve()
+            if host_mapped.exists():
+                return host_mapped
+        if len(raw_parts) >= 2 and raw_parts[0] == "/" and raw_parts[1] == "workspace":
+            suffix = raw_parts[2:]
+            host_core = central_ws.joinpath(*suffix).resolve() if suffix else central_ws
+            if host_core.exists():
+                return host_core
+
+    return candidate.resolve()
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def is_bastien_compliant_workspace(
+    *,
+    workspace_path: pathPath,
+    central_workspace_root: pathPath,
+    logger: typeOptional[typeAny] = None,
+) -> bool:
+    """
+    Determines whether workspace_path should enforce Bastien-Antigravity ecosystem
+    conventions (AGENTS.md, microservice-toolbox, ComplianceAuditor) or treat the
+    directory as an external non-Bastien repository.
+    """
+    ws_resolved = translate_workspace_path(
+        raw_path=workspace_path,
+        central_workspace_root=central_workspace_root,
+    )
+    central_resolved = pathPath(central_workspace_root).resolve()
+
+    meta_file = ws_resolved / ".squad-workspace.yaml"
+    try:
+        meta_raw = meta_file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        meta_raw = ""
+    except OSError as exc:
+        if logger is not None:
+            logger.warning(f"DomainWorkspaceDiscovery : Could not read '{meta_file}': {exc}")
+        meta_raw = ""
+    if meta_raw:
+        try:
+            meta = yamlSafeLoad(meta_raw) or {}
+        except Exception as exc:
+            if logger is not None:
+                logger.warning(f"DomainWorkspaceDiscovery : Invalid .squad-workspace.yaml in '{ws_resolved}': {exc}")
+            meta = {}
+        if isinstance(meta, dict):
+            profile = str(meta.get("compliance_profile") or "").strip().lower()
+            if profile in ("external", "non-bastien", "generic", "none") or meta.get("bastien_compliance") is False:
+                return False
+            if profile in ("bastien", "ecosystem") or meta.get("bastien_compliance") is True:
+                return True
+
+    if ws_resolved == central_resolved or ws_resolved.is_relative_to(central_resolved):
+        return True
+
+    if (
+        (ws_resolved / "standalone.yaml").exists()
+        or (ws_resolved / "00-AI-Orchestration").is_dir()
+        or (ws_resolved / "05-Fleet-Operation").is_dir()
+        or (ws_resolved / "07-Core-KMS" / "Role-Prompts").is_dir()
+        or (ws_resolved / "microservice-toolbox").is_dir()
+    ):
+        return True
+
+    try:
+        children = list(ws_resolved.iterdir())
+    except OSError as exc:
+        if logger is not None:
+            logger.warning(f"DomainWorkspaceDiscovery : Could not inspect '{ws_resolved}': {exc}")
+        children = []
+    for child in children:
+        if child.is_dir() and not child.name.startswith("."):
+            if (child / "00-AI-Orchestration").is_dir() or (child / "07-Core-KMS" / "Role-Prompts").is_dir():
+                return True
+
+    agents_md = ws_resolved / "AGENTS.md"
+    try:
+        agents_text = agents_md.read_text(encoding="utf-8", errors="ignore")
+    except FileNotFoundError:
+        agents_text = ""
+    except OSError as exc:
+        if logger is not None:
+            logger.warning(f"DomainWorkspaceDiscovery : Could not read '{agents_md}': {exc}")
+        agents_text = ""
+    if agents_text and ("Bastien-Antigravity" in agents_text or "microservice-toolbox" in agents_text):
+        return True
+
+    if (ws_resolved / ".git").exists():
+        return False
+
+    return True
+
+
+# -----------------------------------------------------------------------------------------------
+
+
 def discover_registered_domain_workspaces(
     *,
     central_vault_root: pathPath,
@@ -117,7 +254,7 @@ def discover_registered_domain_workspaces(
     logger: typeOptional[typeAny] = None,
 ) -> typeList[typeDict[str, typeAny]]:
     """
-    Discovers external registered domain vaults/workspaces from:
+    Discovers external registered domain vaults/workspaces and plain external Git repositories from:
     1. EXTRA_WORKSPACES_DIR (e.g. /workspaces in Docker)
     2. EXTRA_WORKSPACES (supporting both ',' and ':' delimiters)
     3. <central_vault_root>/09-RAG-Engine/workspaces.yaml (or EXTRA_WORKSPACES_CONFIG)
@@ -125,12 +262,24 @@ def discover_registered_domain_workspaces(
     central_vault_resolved = pathPath(central_vault_root).resolve()
     discovered: typeDict[str, typeDict[str, typeAny]] = {}
 
-    def _register(*, bid: str, ws_path: pathPath, v_path: pathPath) -> None:
+    def _register(
+        *,
+        bid: str,
+        ws_path: pathPath,
+        v_path: pathPath,
+        workspace_kind: str = "domain_brain",
+    ) -> None:
         clean_bid = bid.strip()
         if not clean_bid or clean_bid in _RESERVED_PRIMARY_BRAINS:
             return
-        ws_resolved = ws_path.resolve()
-        v_resolved = v_path.resolve()
+        ws_resolved = translate_workspace_path(
+            raw_path=ws_path,
+            central_workspace_root=central_workspace_root,
+        )
+        v_resolved = translate_workspace_path(
+            raw_path=v_path,
+            central_workspace_root=central_workspace_root,
+        )
         if v_resolved == central_vault_resolved:
             return
         if not ws_resolved.is_dir() or not v_resolved.is_dir():
@@ -139,6 +288,7 @@ def discover_registered_domain_workspaces(
             "brain_id": clean_bid,
             "workspace_path": ws_resolved,
             "vault_path": v_resolved,
+            "workspace_kind": workspace_kind,
         }
 
     raw_dir = osGetenv("EXTRA_WORKSPACES_DIR", "").strip()
@@ -151,12 +301,34 @@ def discover_registered_domain_workspaces(
                         continue
                     domain_resolved = domain.resolve()
                     if (domain_resolved / "00-AI-Orchestration").is_dir() or (domain_resolved / "07-Core-KMS" / "Role-Prompts").is_dir():
-                        _register(bid=domain_resolved.name, ws_path=domain_resolved, v_path=domain_resolved)
+                        _register(
+                            bid=domain_resolved.name,
+                            ws_path=domain_resolved,
+                            v_path=domain_resolved,
+                            workspace_kind="domain_brain",
+                        )
                         continue
+                    found_brain = False
                     for child in sorted(domain_resolved.iterdir(), key=lambda p: p.name):
                         if child.is_dir() and not child.name.startswith("."):
                             if (child / "00-AI-Orchestration").is_dir() or (child / "07-Core-KMS" / "Role-Prompts").is_dir():
-                                _register(bid=child.name, ws_path=domain_resolved, v_path=child.resolve())
+                                _register(
+                                    bid=child.name,
+                                    ws_path=domain_resolved,
+                                    v_path=child.resolve(),
+                                    workspace_kind="domain_brain",
+                                )
+                                found_brain = True
+                    if not found_brain and (
+                        (domain_resolved / ".git").exists()
+                        or (domain_resolved / ".squad-workspace.yaml").is_file()
+                    ):
+                        _register(
+                            bid=domain_resolved.name,
+                            ws_path=domain_resolved,
+                            v_path=domain_resolved,
+                            workspace_kind="external_repo",
+                        )
             except OSError as exc:
                 if logger is not None:
                     logger.warning(f"DomainWorkspaceDiscovery : Failed scanning EXTRA_WORKSPACES_DIR '{raw_dir}': {exc}")
@@ -167,13 +339,21 @@ def discover_registered_domain_workspaces(
             if "=" in entry:
                 bid_raw, path_raw = entry.split("=", 1)
                 bid = bid_raw.strip()
-                target = pathPath(path_raw.strip()).resolve()
+                target = translate_workspace_path(
+                    raw_path=pathPath(path_raw.strip()),
+                    central_workspace_root=central_workspace_root,
+                )
             else:
-                target = pathPath(entry).resolve()
+                target = translate_workspace_path(
+                    raw_path=pathPath(entry),
+                    central_workspace_root=central_workspace_root,
+                )
                 bid = target.name
             if bid and target.is_dir():
                 v_path = _infer_domain_vault_path(workspace_path=target, brain_id=bid)
-                _register(bid=bid, ws_path=target, v_path=v_path)
+                is_brain = (v_path / "00-AI-Orchestration").is_dir() or (v_path / "07-Core-KMS" / "Role-Prompts").is_dir()
+                kind = "domain_brain" if is_brain else "external_repo"
+                _register(bid=bid, ws_path=target, v_path=v_path, workspace_kind=kind)
 
     cfg_candidates: typeList[pathPath] = [
         (central_vault_resolved / "09-RAG-Engine" / "workspaces.yaml").resolve()
@@ -215,11 +395,23 @@ def discover_registered_domain_workspaces(
             v_str = str(item.get("vault_path", "")).strip() if item.get("vault_path") else ""
             if not bid or not ws_str:
                 continue
-            ws_path = pathPath(ws_str).resolve()
+            ws_path = translate_workspace_path(
+                raw_path=pathPath(ws_str),
+                central_workspace_root=central_workspace_root,
+            )
             if not ws_path.is_dir():
                 continue
-            v_path = pathPath(v_str).resolve() if v_str else _infer_domain_vault_path(workspace_path=ws_path, brain_id=bid)
-            _register(bid=bid, ws_path=ws_path, v_path=v_path)
+            v_path = (
+                translate_workspace_path(
+                    raw_path=pathPath(v_str),
+                    central_workspace_root=central_workspace_root,
+                )
+                if v_str
+                else _infer_domain_vault_path(workspace_path=ws_path, brain_id=bid)
+            )
+            is_brain = (v_path / "00-AI-Orchestration").is_dir() or (v_path / "07-Core-KMS" / "Role-Prompts").is_dir()
+            kind = str(item.get("workspace_kind") or ("domain_brain" if is_brain else "external_repo"))
+            _register(bid=bid, ws_path=ws_path, v_path=v_path, workspace_kind=kind)
 
     return list(discovered.values())
 
@@ -236,6 +428,10 @@ def is_valid_domain_workspace(
     logger: typeOptional[typeAny] = None,
 ) -> bool:
     """Validates that candidate is an existing non-root, non-system domain workspace directory."""
+    candidate = translate_workspace_path(
+        raw_path=candidate,
+        central_workspace_root=central_workspace_root,
+    )
     if candidate in _BLOCKED_WORKSPACE_ROOTS or candidate == candidate.parent:
         return False
     for blocked in (
@@ -304,7 +500,10 @@ def validate_mutation_target(
     raw_target_ws = ctx.get("target_workspace_path")
     if isinstance(raw_target_ws, str) and raw_target_ws.strip():
         central_vault_root, central_workspace_root = resolve_vault_and_workspace(caller_file)
-        candidate_ws = pathPath(raw_target_ws.strip()).resolve()
+        candidate_ws = translate_workspace_path(
+            raw_path=pathPath(raw_target_ws.strip()),
+            central_workspace_root=central_workspace_root.resolve(),
+        )
         if not is_valid_domain_workspace(
             candidate=candidate_ws,
             central_vault_root=central_vault_root.resolve(),

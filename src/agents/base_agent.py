@@ -70,8 +70,10 @@ from .workspace_discovery import (
     _infer_domain_vault_path,
     _parse_extra_workspaces_env,
     discover_registered_domain_workspaces,
+    is_bastien_compliant_workspace,
     is_valid_domain_workspace,
     slugify_role_name,
+    translate_workspace_path,
     validate_mutation_target,
     write_atomic_synced,
 )
@@ -100,6 +102,12 @@ _MUTATING_TOOL_NAMES = frozenset({
     "purge_brain_index",
     "record_strategic_milestone",
 })
+
+_ROLE_OWNED_NON_FS_TOOLS: typeDict[str, frozenset] = {
+    "orchestrator": frozenset({"record_strategic_milestone"}),
+    "oracle": frozenset({"record_strategic_milestone"}),
+    "docindexer": frozenset({"index_brain_document", "purge_brain_index", "scan_and_index_local_vault"}),
+}
 
 _BLOCKED_IN_WORKTREE_TOOLS = frozenset({
     "scaffold_microservice",
@@ -245,6 +253,7 @@ class BaseAgent:
             if read_only is not None
             else (self.role_name in _READ_ONLY_ROLES)
         )
+        self._strict_eval_readonly: bool = False
         self.worktree_sandbox_mode: bool = False
         self.max_mutated_files: int = 0
         self.mutated_files: typeSet[str] = set()
@@ -326,6 +335,7 @@ class BaseAgent:
     def enable_readonly_mode(self) -> None:
         """Enforces strict read-only tool permissions on this agent instance."""
         self.read_only = True
+        self._strict_eval_readonly = True
         self.worktree_sandbox_mode = False
         self.tools = self._get_effective_tools()
 
@@ -347,6 +357,7 @@ class BaseAgent:
             raise ValueError(f"{self.Name} : Sandbox directory '{resolved_sandbox}' does not exist.")
 
         self.read_only = False
+        self._strict_eval_readonly = False
         self.worktree_sandbox_mode = True
         self.domain_workspace_root = resolved_sandbox
         self.max_mutated_files = max(1, int(max_files))
@@ -373,11 +384,21 @@ class BaseAgent:
 
     # -----------------------------------------------------------------------------------------------
 
+    def _is_tool_blocked_by_readonly(self, tool_name: str) -> bool:
+        """Checks whether tool_name is blocked by active read-only policy."""
+        if not self.read_only or tool_name not in _MUTATING_TOOL_NAMES:
+            return False
+        if self._strict_eval_readonly:
+            return True
+        return tool_name not in _ROLE_OWNED_NON_FS_TOOLS.get(self.role_name, frozenset())
+
+    # -----------------------------------------------------------------------------------------------
+
     def _get_effective_tools(self) -> typeList[typeAny]:
         """Returns active LLM tools filtered by read_only or worktree_sandbox_mode policy."""
         if self.read_only:
             return [
-                t for t in self.tools if getattr(t, "__name__", "") not in _MUTATING_TOOL_NAMES
+                t for t in self.tools if not self._is_tool_blocked_by_readonly(getattr(t, "__name__", ""))
             ]
         if self.worktree_sandbox_mode:
             return [
@@ -445,43 +466,73 @@ class BaseAgent:
         else:
             sections.append(f"You are the {self.role_name} AI squad agent.")
 
-        # 2. Central Bastien-Antigravity AGENTS.md (always included)
-        central_agents_text = self._read_optional_text(workspace_root / "AGENTS.md")
-        if central_agents_text is not None:
-            sections.append(central_agents_text)
-
-        # 3. Domain Workspace AGENTS.md (from active task_context or domain_workspace_root)
+        # 2. Resolve active workspace root to decide Bastien-compliant vs external non-Bastien repo rules
         ctx = self.current_task_context or {}
         active_ws_raw = ctx.get("target_workspace_path")
+        central_ws_resolved = workspace_root.resolve()
         domain_ws_candidates: typeList[pathPath] = []
         if isinstance(active_ws_raw, str) and active_ws_raw.strip():
-            domain_ws_candidates.append(pathPath(active_ws_raw.strip()).resolve())
+            domain_ws_candidates.append(
+                translate_workspace_path(
+                    raw_path=pathPath(active_ws_raw.strip()),
+                    central_workspace_root=central_ws_resolved,
+                )
+            )
         if self.domain_workspace_root is not None:
-            resolved_domain_ws = self.domain_workspace_root.resolve()
+            resolved_domain_ws = translate_workspace_path(
+                raw_path=self.domain_workspace_root,
+                central_workspace_root=central_ws_resolved,
+            )
             if resolved_domain_ws not in domain_ws_candidates:
                 domain_ws_candidates.append(resolved_domain_ws)
 
-        central_ws_resolved = workspace_root.resolve()
-        for domain_ws in domain_ws_candidates:
-            if domain_ws == central_ws_resolved:
-                continue
-            domain_agents_text = self._read_optional_text(domain_ws / "AGENTS.md")
-            if domain_agents_text is not None:
-                sections.append(f"# Domain Workspace Rules ({domain_ws.name}/AGENTS.md)\n\n{domain_agents_text}")
-                break
+        active_ws = domain_ws_candidates[0] if domain_ws_candidates else central_ws_resolved
+        bastien_compliant = is_bastien_compliant_workspace(
+            workspace_path=active_ws,
+            central_workspace_root=central_ws_resolved,
+        )
 
-        # 4. Active Session Rituals (domain vault or central vault)
-        active_rituals_text: typeOptional[str] = None
-        if self.domain_vault_root is not None:
-            active_rituals_text = self._read_optional_text(
-                self.domain_vault_root / "00-AI-Orchestration" / "Workflows" / "ACTIVE-RITUALS.md"
+        if bastien_compliant:
+            # 2a. Central Bastien-Antigravity AGENTS.md
+            central_agents_text = self._read_optional_text(workspace_root / "AGENTS.md")
+            if central_agents_text is not None:
+                sections.append(central_agents_text)
+
+            # 3. Domain Workspace AGENTS.md (from active task_context or domain_workspace_root)
+            for domain_ws in domain_ws_candidates:
+                if domain_ws == central_ws_resolved:
+                    continue
+                domain_agents_text = self._read_optional_text(domain_ws / "AGENTS.md")
+                if domain_agents_text is not None:
+                    sections.append(f"# Domain Workspace Rules ({domain_ws.name}/AGENTS.md)\n\n{domain_agents_text}")
+                    break
+
+            # 4. Active Session Rituals (domain vault or central vault)
+            active_rituals_text: typeOptional[str] = None
+            if self.domain_vault_root is not None:
+                active_rituals_text = self._read_optional_text(
+                    self.domain_vault_root / "00-AI-Orchestration" / "Workflows" / "ACTIVE-RITUALS.md"
+                )
+            if active_rituals_text is None:
+                active_rituals_text = self._read_optional_text(
+                    vault_root / "00-AI-Orchestration" / "Workflows" / "ACTIVE-RITUALS.md"
+                )
+            if active_rituals_text is not None:
+                sections.append(active_rituals_text)
+        else:
+            sections.append(
+                f"# External Repository Workspace ({active_ws.name})\n"
+                "This repository uses `compliance_profile: external` (non-Bastien standalone project). "
+                "Follow this repository's native coding style, directory layout, dependencies, and test suite — "
+                "do NOT inject Bastien-Antigravity Triple-Block headers, camelCase import aliases, or `microservice-toolbox` imports."
             )
-        if active_rituals_text is None:
-            active_rituals_text = self._read_optional_text(
-                vault_root / "00-AI-Orchestration" / "Workflows" / "ACTIVE-RITUALS.md"
-            )
-        if active_rituals_text is not None:
-            sections.append(active_rituals_text)
+            ext_agents = self._read_optional_text(active_ws / "AGENTS.md")
+            if ext_agents is not None:
+                sections.append(f"# Repository Rules ({active_ws.name}/AGENTS.md)\n\n{ext_agents}")
+            else:
+                ext_readme = self._read_optional_text(active_ws / "README.md")
+                if ext_readme is not None:
+                    sections.append(f"# Repository Overview ({active_ws.name}/README.md)\n\n{ext_readme[:8000]}")
 
         # 5. Specialist appendices
         for extra_rel in getattr(self, "extra_prompt_files", []):
@@ -497,36 +548,37 @@ class BaseAgent:
             if extra_text is not None:
                 sections.append(extra_text)
 
-        try:
-            from src.lib.task_decomposer import CANONICAL_TOOLBOX_REMINDERS
-            guardrails_block = (
-                "# 🛡️ CANONICAL ECOSYSTEM & ANTI-BLOAT GUARDRAILS (MANDATORY)\n"
-                "1. **Proportional Complexity & Verification Gate**: Coherent single-service fixes (`<= 4` files, Mode 4 Direct-Action) execute directly with an explicit verification command. Before modifying Tier 0–2 shared libraries, `> 4` files, or `> 2` layers, inspect blast radius via `gopls`/RAG code-graph tools and split via `TaskDecomposer`.\n"
-                + "\n".join(f"- {r}" for r in CANONICAL_TOOLBOX_REMINDERS)
-            )
-            sections.append(guardrails_block)
-        except Exception as exc:
-            self.logger.debug(f"{self.Name} : Could not load CANONICAL_TOOLBOX_REMINDERS: {exc}")
+        if bastien_compliant:
+            try:
+                from src.lib.task_decomposer import CANONICAL_TOOLBOX_REMINDERS
+                guardrails_block = (
+                    "# 🛡️ CANONICAL ECOSYSTEM & ANTI-BLOAT GUARDRAILS (MANDATORY)\n"
+                    "1. **Proportional Complexity & Verification Gate**: Coherent single-service fixes (`<= 4` files, Mode 4 Direct-Action) execute directly with an explicit verification command. Before modifying Tier 0–2 shared libraries, `> 4` files, or `> 2` layers, inspect blast radius via `gopls`/RAG code-graph tools and split via `TaskDecomposer`.\n"
+                    + "\n".join(f"- {r}" for r in CANONICAL_TOOLBOX_REMINDERS)
+                )
+                sections.append(guardrails_block)
+            except Exception as exc:
+                self.logger.debug(f"{self.Name} : Could not load CANONICAL_TOOLBOX_REMINDERS: {exc}")
 
         return "\n\n---\n\n".join(sections)
 
     # -----------------------------------------------------------------------------------------------
 
     def _refresh_llm_config(self) -> None:
-        """Dynamically re-reads LLM configuration from config capability or environment for live hot-reload."""
+        """Dynamically re-reads LLM configuration strictly from config YAML capability or environment (no hardcoded model fallback)."""
         cap = self._get_squad_capability()
+        llm_slice = cap.get("llm") if isinstance(cap.get("llm"), dict) else {}
 
-        # 1. Hot-reload model name (exact name, default: gemini-3.8-flash)
-        env_model = osGetenv("GEMINI_MODEL")
-        if env_model:
-            new_model = env_model
-        elif cap.get("gemini_model"):
-            new_model = cap["gemini_model"]
-        else:
-            new_model = getattr(self, "model_name", None) or "gemini-3.8-flash"
+        # 1. Hot-reload model name strictly from environment or config YAML
+        env_model = (osGetenv("GEMINI_MODEL") or "").strip()
+        cap_model = cap.get("gemini_model")
+        llm_model = llm_slice.get("model")
+        raw_model = env_model or cap_model or llm_model or getattr(self, "model_name", None) or ""
+        new_model_str = str(raw_model).strip()
+        if new_model_str.startswith("${"):
+            new_model_str = ""
 
-        new_model_str = str(new_model).strip()
-        if getattr(self, "model_name", None) and self.model_name != new_model_str:
+        if getattr(self, "model_name", None) and new_model_str and self.model_name != new_model_str:
             self.logger.info(
                 f"{self.Name} : Hot-reloaded model from '{self.model_name}' to '{new_model_str}' without restarting process."
             )
@@ -540,7 +592,7 @@ class BaseAgent:
         self.thinking_budget = env_tb if env_tb else (cap.get("thinking_budget") or getattr(self, "thinking_budget", None))
 
         # 3. Hot-reload API key and client if updated dynamically
-        cfg_key = cap.get("gemini_api_key")
+        cfg_key = cap.get("gemini_api_key") or llm_slice.get("api_key")
         raw_key = (
             str(cfg_key).strip()
             if isinstance(cfg_key, str) and cfg_key.strip() and not cfg_key.strip().startswith("${")
@@ -593,6 +645,12 @@ class BaseAgent:
                 self.logger.error(f"{self.Name} : Agent {self.role_name} failed to handle incoming message: {e}")
 
         await self.event_bus.subscribe(self.squad_chat_topic, callback=msg_cb, role=self.role_name)
+        if self.target_brain_id in _RESERVED_PRIMARY_BRAINS:
+            wildcard_topic = "bastien-antigravity.*.squad.chat"
+            await self.event_bus.subscribe(wildcard_topic, callback=msg_cb, role=self.role_name)
+            self.logger.info(
+                f"{self.Name} : Core agent {self.role_name} also subscribed to '{wildcard_topic}' for domain brains & external repos."
+            )
         self.logger.info(
             f"{self.Name} : Agent {self.role_name} listening on event_bus topic '{self.squad_chat_topic}' for role '{self.role_name}'"
         )
@@ -647,6 +705,25 @@ class BaseAgent:
             or (task_context.get("target_brain_id") if task_context else None)
             or self.target_brain_id
         )
+        if source_brain and source_brain not in _RESERVED_PRIMARY_BRAINS and (
+            not task_context or not task_context.get("target_workspace_path")
+        ):
+            central_vault_root, central_workspace_root = resolve_vault_and_workspace(__file__)
+            registered = discover_registered_domain_workspaces(
+                central_vault_root=central_vault_root.resolve(),
+                central_workspace_root=central_workspace_root.resolve(),
+                logger=self.logger,
+            )
+            for entry in registered:
+                if entry["brain_id"] == source_brain:
+                    hydrated = dict(task_context) if task_context else {}
+                    hydrated.setdefault("target_brain_id", entry["brain_id"])
+                    hydrated.setdefault("target_workspace_path", str(entry["workspace_path"]))
+                    hydrated.setdefault("target_vault_path", str(entry["vault_path"]))
+                    hydrated.setdefault("workspace_kind", entry.get("workspace_kind", "domain_brain"))
+                    hydrated.setdefault("handoff_hops", 0)
+                    task_context = hydrated
+                    break
         self.logger.info(
             f"{self.Name} : Agent {self.role_name} processing message from {sender} in session {session_id} (reply_topic: {reply_topic})"
         )
@@ -764,6 +841,18 @@ class BaseAgent:
                     source_brain=source_brain,
                     task_context=self.current_task_context,
                     fallback_message=fallback_message,
+                )
+                return
+
+            if not self.model_name:
+                err_msg = "❌ [Config Error]: Missing 'capabilities.squad_agent.gemini_model' in configuration YAML."
+                self.logger.error(f"{self.Name} : Agent {self.role_name}: {err_msg}")
+                await self._publish_agent_response(
+                    session_id=session_id,
+                    answer_text=err_msg,
+                    tool_calls_data=[],
+                    publish_topic=publish_topic,
+                    source_brain=self.target_brain_id,
                 )
                 return
 
@@ -951,7 +1040,10 @@ class BaseAgent:
         ctx = self.current_task_context or {}
         raw_target_ws = ctx.get("target_workspace_path")
         if isinstance(raw_target_ws, str) and raw_target_ws.strip():
-            candidate = pathPath(raw_target_ws.strip()).resolve()
+            candidate = translate_workspace_path(
+                raw_path=pathPath(raw_target_ws.strip()),
+                central_workspace_root=central_ws_resolved,
+            )
             if self._is_valid_domain_workspace(
                 candidate=candidate,
                 central_vault_root=central_vault_root.resolve(),
@@ -962,8 +1054,13 @@ class BaseAgent:
                 f"{self.Name} : Rejected invalid or unregistered target_workspace_path '{raw_target_ws}'; falling back."
             )
 
-        if self.domain_workspace_root is not None and self.domain_workspace_root.is_dir():
-            return self.domain_workspace_root
+        if self.domain_workspace_root is not None:
+            translated_domain = translate_workspace_path(
+                raw_path=self.domain_workspace_root,
+                central_workspace_root=central_ws_resolved,
+            )
+            if translated_domain.is_dir():
+                return translated_domain
 
         return central_ws_resolved
 
@@ -975,11 +1072,15 @@ class BaseAgent:
         raw_target_ws = ctx.get("target_workspace_path")
         if isinstance(raw_target_ws, str) and raw_target_ws.strip():
             central_vault_root, central_workspace_root = resolve_vault_and_workspace(__file__)
-            candidate = pathPath(raw_target_ws.strip()).resolve()
+            central_ws_resolved = central_workspace_root.resolve()
+            candidate = translate_workspace_path(
+                raw_path=pathPath(raw_target_ws.strip()),
+                central_workspace_root=central_ws_resolved,
+            )
             if not self._is_valid_domain_workspace(
                 candidate=candidate,
                 central_vault_root=central_vault_root.resolve(),
-                central_workspace_root=central_workspace_root.resolve(),
+                central_workspace_root=central_ws_resolved,
             ):
                 raise PermissionError(
                     f"Fail-Fast Workspace Guard — target_workspace_path '{raw_target_ws}' is invalid or unregistered."
@@ -1027,6 +1128,12 @@ class BaseAgent:
         if should_audit:
             try:
                 _, central_workspace_root = resolve_vault_and_workspace(__file__)
+                active_ws = self._resolve_active_workspace_root()
+                if not is_bastien_compliant_workspace(
+                    workspace_path=active_ws,
+                    central_workspace_root=central_workspace_root.resolve(),
+                ):
+                    return f"Success {action_label} file {path_arg}"
                 from src.auditing.validate_compliance import ComplianceAuditor
                 auditor = ComplianceAuditor(workspace_root=central_workspace_root)
                 violations = auditor.audit_file(file_path, strict_imports=True, strict_lean=True)
@@ -1110,7 +1217,7 @@ class BaseAgent:
 
     async def execute_tool(self, name: str, args: typeDict[str, typeAny]) -> str:
         """Dynamic tool execution handler."""
-        if self.read_only and name in _MUTATING_TOOL_NAMES:
+        if self._is_tool_blocked_by_readonly(name):
             return f"Error: Tool '{name}' is disabled in read-only mode for role '{self.role_name}'."
         if self.worktree_sandbox_mode and name in _BLOCKED_IN_WORKTREE_TOOLS:
             return f"Error: Tool '{name}' is disabled in isolated worktree sandbox mode."

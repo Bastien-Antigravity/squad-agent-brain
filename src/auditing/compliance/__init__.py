@@ -14,6 +14,7 @@ KEY PARAMETERS:
 """
 
 from .infra_rules import (
+    audit_dependabot_impl,
     audit_dockerfile_impl,
     audit_dockerenv_prohibited_impl,
     audit_github_workflow_impl,

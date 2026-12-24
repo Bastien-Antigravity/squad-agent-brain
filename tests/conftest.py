@@ -78,6 +78,7 @@ capabilities:
     port: "${SA_PORT:8085}"
     grpc_port: "${SA_GRPC_PORT:8087}"
     target_brain_id: ${TARGET_BRAIN_ID:obsidian-brain}
+    gemini_model: ${GEMINI_MODEL:gemini-3.8-flash}
     autorepair:
       enabled: "${AUTO_REPAIR_ENABLED:-false}"
 """

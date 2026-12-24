@@ -95,13 +95,15 @@ class SquadRESTHandler:
     def is_github_configured(self) -> bool:
         """Verifies if a valid GitHub personal access token is configured and decryptable in memory."""
         raw_token = ""
-        if hasattr(self.controller, "config") and self.controller.config:
-            try:
-                cap_token = getattr(self.controller.config, "data", {}).get("capabilities", {}).get("squad_agent", {}).get("github", {}).get("token", "")
-                if isinstance(cap_token, str) and cap_token.strip() and not cap_token.strip().startswith("${"):
-                    raw_token = cap_token.strip()
-            except Exception:
-                pass
+        cfg_obj = getattr(self.controller, "config", None)
+        cfg_data = getattr(cfg_obj, "data", None)
+        if isinstance(cfg_data, dict):
+            caps = cfg_data.get("capabilities")
+            squad_cap = caps.get("squad_agent") if isinstance(caps, dict) else None
+            gh_cfg = squad_cap.get("github") if isinstance(squad_cap, dict) else None
+            cap_token = gh_cfg.get("token", "") if isinstance(gh_cfg, dict) else ""
+            if isinstance(cap_token, str) and cap_token.strip() and not cap_token.strip().startswith("${"):
+                raw_token = cap_token.strip()
         if not raw_token:
             raw_token = osEnviron.get("GITHUB_TOKEN", "").strip()
         token = self._decrypt_config_value(raw_token)
@@ -112,13 +114,15 @@ class SquadRESTHandler:
     def get_github_user(self) -> str:
         """Returns the decrypted configured GitHub user handle or default organization."""
         raw_user = ""
-        if hasattr(self.controller, "config") and self.controller.config:
-            try:
-                cap_user = getattr(self.controller.config, "data", {}).get("capabilities", {}).get("squad_agent", {}).get("github", {}).get("user", "")
-                if isinstance(cap_user, str) and cap_user.strip() and not cap_user.strip().startswith("${"):
-                    raw_user = cap_user.strip()
-            except Exception:
-                pass
+        cfg_obj = getattr(self.controller, "config", None)
+        cfg_data = getattr(cfg_obj, "data", None)
+        if isinstance(cfg_data, dict):
+            caps = cfg_data.get("capabilities")
+            squad_cap = caps.get("squad_agent") if isinstance(caps, dict) else None
+            gh_cfg = squad_cap.get("github") if isinstance(squad_cap, dict) else None
+            cap_user = gh_cfg.get("user", "") if isinstance(gh_cfg, dict) else ""
+            if isinstance(cap_user, str) and cap_user.strip() and not cap_user.strip().startswith("${"):
+                raw_user = cap_user.strip()
         if not raw_user:
             raw_user = osEnviron.get("GITHUB_USER", "").strip()
         user = self._decrypt_config_value(raw_user)
@@ -155,6 +159,29 @@ class SquadRESTHandler:
                 "success": True,
                 "commands": self.controller.list_commands(),
                 "timestamp": int(timeTime())
+            }
+
+        @router.get("/api/v1/squad/brains")
+        async def list_brains():
+            return {
+                "success": True,
+                "brains": self.controller.list_brains(),
+                "active_brain_id": getattr(self.controller, "brain_id", "obsidian-brain"),
+                "timestamp": int(timeTime()),
+            }
+
+        @router.post("/api/v1/squad/brains/reload")
+        async def reload_brains():
+            if not self.is_github_configured():
+                raise fastapiHTTPException(
+                    status_code=403,
+                    detail="Squad Agent is disabled: GITHUB_TOKEN environment variable is not configured.",
+                )
+            result = await self.controller.reload_domain_brains()
+            return {
+                "success": True,
+                **result,
+                "timestamp": int(timeTime()),
             }
 
         @router.get("/api/v1/squad/active-mode")
@@ -293,7 +320,7 @@ class SquadRESTHandler:
                                 break
                             yield ": keep-alive\n\n"
                 except asyncioCancelledError:
-                    pass
+                    return
                 except Exception as e:
                     yield f"data: {jsonDumps({'error': str(e)})}\n\n"
                 finally:

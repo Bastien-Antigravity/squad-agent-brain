@@ -334,7 +334,8 @@ class SquadAgentEvaluator(SquadEventBus):
     ) -> None:
         """Registers the single evaluated agent callback on the in-memory bus."""
         _ = (topic, role)
-        self._callbacks.append(callback)
+        if callback not in self._callbacks:
+            self._callbacks.append(callback)
 
     # -------------------------------------------------------------------------------------------
 

@@ -22,6 +22,7 @@ KEY PARAMETERS:
 """
 
 from argparse import ArgumentParser as argparseArgumentParser
+from base64 import b64encode as base64B64encode
 from json import load as jsonLoad
 from os import environ as osEnviron
 from os.path import isdir as osPathIsdir, join as osPathJoin
@@ -39,6 +40,7 @@ from lib.orchestration_lib import (
     resolve_vault_and_workspace,
     setup_terminal,
 )
+from src.fleet.ci_preflight import run_repo_ci_preflight
 from src.fleet.dependency_sync import (
     collect_upstream_develop_shas,
     find_repo_manifests,
@@ -53,7 +55,11 @@ from src.fleet.git_ops import (
     execute_vault_sync_impl,
     validate_tag_matches_version,
 )
-from src.fleet.github_sync import execute_github_sync_impl
+from src.fleet.github_sync import (
+    _resolve_github_api_token,
+    _resolve_github_git_user,
+    execute_github_sync_impl,
+)
 from src.fleet.topology import compute_dynamic_topological_tiers
 from src.fleet.workspace_lock import FleetWorkspaceLock
 
@@ -96,6 +102,10 @@ TOPOLOGICAL_TIERS: typeDict[str, int] = {
 }
 
 
+# Git subcommands that perform HTTPS remote operations and consume GitHub credentials.
+_GIT_REMOTE_SUBCOMMANDS = frozenset({"push", "pull", "fetch", "ls-remote", "clone"})
+
+
 # -----------------------------------------------------------------------------------------------
 
 class FleetCommander:
@@ -114,6 +124,7 @@ class FleetCommander:
         allow_tag_mismatch: bool = False,
         skip_dep_sync: bool = False,
         staged_only: bool = False,
+        skip_tests: bool = False,
     ) -> None:
         self.config = config
         self.logger = logger or get_logger(self.Name)
@@ -121,6 +132,7 @@ class FleetCommander:
         self.dry_run: bool = dry_run
         self.skip_dep_sync: bool = skip_dep_sync
         self.staged_only: bool = staged_only
+        self.skip_tests: bool = skip_tests
         self.engine = Sovereignty(workspace_root=pathlibPath(self.base_path)) if Sovereignty else None
         self.excluded_repos = set()
 
@@ -261,6 +273,34 @@ class FleetCommander:
             run_env["PATH"] = resolve_host_toolchain_path(run_env.get("PATH", ""))
             run_env["FLEET_COMMANDER_PUSH"] = "1"
             run_env["FLEET_COMMANDER_SKIP_HOOK_COMPLIANCE"] = "1"
+            run_env["GIT_TERMINAL_PROMPT"] = "0"
+            if (
+                cmd_list
+                and cmd_list[0] == "git"
+                and any(arg in _GIT_REMOTE_SUBCOMMANDS for arg in cmd_list[1:])
+                and not any("http.https://github.com/.extraheader=" in arg for arg in cmd_list[1:])
+            ):
+                gh_token = _resolve_github_api_token(commander=self)
+                if gh_token:
+                    gh_user = _resolve_github_git_user(commander=self)
+                    basic_b64 = base64B64encode(f"{gh_user}:{gh_token}".encode("utf-8")).decode("ascii")
+                    cmd_list = [
+                        "git",
+                        "-c",
+                        f"http.https://github.com/.extraheader=AUTHORIZATION: basic {basic_b64}",
+                    ] + cmd_list[1:]
+            elif (
+                cmd_list
+                and cmd_list[0] in ("go", "cargo")
+                and "GIT_CONFIG_COUNT" not in run_env
+            ):
+                gh_token = _resolve_github_api_token(commander=self)
+                if gh_token:
+                    gh_user = _resolve_github_git_user(commander=self)
+                    basic_b64 = base64B64encode(f"{gh_user}:{gh_token}".encode("utf-8")).decode("ascii")
+                    run_env["GIT_CONFIG_COUNT"] = "1"
+                    run_env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+                    run_env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {basic_b64}"
             result = subprocessRun(
                 cmd_list, cwd=cwd, env=run_env, shell=False,
                 capture_output=True, text=True, check=True
@@ -430,7 +470,7 @@ class FleetCommander:
 
         for fp in paths_to_audit:
             rel = str(fp.relative_to(repo_path))
-            violations = auditor.audit_file(fp, strict_imports=True)
+            violations = auditor.audit_file(fp, strict_imports=True, strict_lean=True)
             if violations:
                 for v in violations:
                     self._log(f"[{repo_name}] [{v['rule']}] {rel}:{v['line']} — {v['message']}", "error")
@@ -626,6 +666,22 @@ class FleetCommander:
 
     # -----------------------------------------------------------------------------------------------
 
+    def verify_repo_unit_tests(self, *, repo_path: pathlibPath, repo_name: str) -> bool:
+        """Executes CI-aligned polyglot unit tests locally before committing or pushing."""
+        report = run_repo_ci_preflight(
+            repo_path=repo_path,
+            repo_name=repo_name,
+            workspace_root=pathlibPath(self.base_path),
+            step_cb=self._step,
+        )
+        for adv in report.get("advisories", []):
+            self._log(f"[{repo_name}] [{adv['rule']}] {adv['message']}", "warning")
+        for err in report.get("errors", []):
+            self._log(f"[{repo_name}] [{err['rule']}] {err['message']}", "error")
+        return bool(report.get("passed", False))
+
+    # -----------------------------------------------------------------------------------------------
+
     def _push_with_rebase_fallback(
         self,
         *,
@@ -656,6 +712,11 @@ class FleetCommander:
             if not dep_ok:
                 self._log(f"[{name}] Post-rebase dependency sync / build failed.", "error")
                 return False
+
+            if not self.skip_tests and name not in self.excluded_repos:
+                if not self.verify_repo_unit_tests(repo_path=repo_path, repo_name=name):
+                    self._log(f"[{name}] Post-rebase CI unit test gate failed.", "error")
+                    return False
 
             post_status, _ = self._run_command(["git", "status", "--porcelain"], repo_path_str)
             if post_status.strip():
@@ -805,6 +866,8 @@ class FleetCommander:
                 continue
 
             if self.dry_run:
+                if (has_changes or has_unpushed_commits) and not self.skip_tests and not is_excluded:
+                    self._step(name, "[DRY RUN] Would run CI-aligned pre-push unit tests")
                 if has_changes:
                     if self.staged_only:
                         self._step(name, "[DRY RUN] Would commit pre-staged changes (--staged-only) and push")
@@ -819,6 +882,12 @@ class FleetCommander:
                         self._step(name, "[DRY RUN] Leaving unstaged edits untouched (--staged-only)")
                     results.append(f"{name}: [OK] No changes")
                 continue
+
+            if (has_changes or has_unpushed_commits) and not self.skip_tests and not is_excluded:
+                if not self.verify_repo_unit_tests(repo_path=repo_path, repo_name=name):
+                    self._log(f"[{name}] Failed pre-push CI unit test gate. Commit/push blocked.", "error")
+                    results.append(f"{name}: [ERROR] Pre-push unit tests failed (QUARANTINED)")
+                    continue
 
             commit_ok = True
             pushed_any = False
@@ -906,6 +975,7 @@ def main() -> None:
     parser.add_argument("--tag", "-t", type=str, help="Attach a Git tag to the commit and push it")
     parser.add_argument("--force-tag", action="store_true", help="Allow --tag to differ from VERSION.txt (v<semver>)")
     parser.add_argument("--skip-dep-sync", action="store_true", help="Skip automatic Go/Rust lockfile sync and standalone build checks")
+    parser.add_argument("--skip-tests", action="store_true", help="Emergency opt-out: skip CI-aligned pre-push unit test gate")
     parser.add_argument("--staged-only", action="store_true", help="For push: commit only pre-staged Git index changes instead of running 'git add .'")
     parser.add_argument("--no-wait-ci", action="store_true", help="For status: report current GitHub Actions state without waiting for completion")
     parser.add_argument("--local-only", action="store_true", help="For status: check local git state only without calling GitHub Actions API")
@@ -933,6 +1003,7 @@ def main() -> None:
         allow_tag_mismatch=args.force_tag,
         skip_dep_sync=args.skip_dep_sync,
         staged_only=args.staged_only,
+        skip_tests=args.skip_tests,
     )
 
     def _dispatch_action() -> None:

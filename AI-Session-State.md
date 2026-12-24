@@ -2,8 +2,8 @@
 microservice: squad-agent
 type: session-state
 status: active
-last-updated: 2026-12-21
-Mission-ID: ECOSYSTEM-COHERENCE-HARDENING-2026-12-21
+last-updated: 2026-12-24
+Mission-ID: SQUAD-DOCKER-CI-HARDENING-2026-12-24
 tags:
 - '#tech/python'
 - '#zone/3-fleet'
@@ -37,3 +37,5 @@ tags:
 - **2026-12-21 (Ecosystem Coherence, Evaluator & Scaffolder Hardening — Mission: `ECOSYSTEM-COHERENCE-HARDENING-2026-12-21`)**: Injected `AppConfig` into `FleetCommander.main()` so `./fleet.sh git-status` authenticates private repos via encrypted `native.yaml` tokens; hardened `eval-agent` (`compute_eval_exit_code`, non-login toolchain `PATH`, `UNVERIFIED` test labeling) to exit non-zero on failed/unexecuted tests, compliance violations, or file-cap breaches; integrated `SecretLeakAuditor` as Gate 6 in `fleet_audit.py`; upgraded `switch_mode.py` to 2-phase `.tmp` + `fsync` + `os.replace` atomic updates with post-write verification; upgraded `install_git_hooks.py` to chain `<hook>.local` and fail closed on missing `SQUAD_MAIN`; connected `OrchestratorAgent`'s `TaskDecomposer` to PostgreSQL `09-RAG-Engine` inbound graph edges with explicit `graph_impact_status` and zero spurious `pytest` on `.md`/`.yaml`-only tasks; aligned Go and Python scaffolder lifecycles (`go_generator.py`, `python_generator.py`) and removed `scenario_orchestrator.py` from `validate_compliance.py` exemptions (`205 passed` in pytest).
 
 - **2026-12-22 (FleetCommander Workspace Lock & `--staged-only` Guard — Mission: `ECOSYSTEM-STABILIZATION-2026-12-22`)**: Added non-blocking exclusive OS lock `FleetWorkspaceLock` (`src/fleet/workspace_lock.py`) around mutating `FleetCommander` actions (`push`, `sync`, `sync-deps`, `vault-sync`), added `--staged-only` commit isolation in `src/fleet/fleet_commander.py`, and added regression tests in `tests/test_fleet_commander_topology.py` (`209 passed`; `./fleet.sh audit --fleet` `0` errors).
+
+- **2026-12-24 (UTC) (Squad-Agent Docker Readiness, Multi-Brain External Workspaces, CI-Aligned Preflight & Coordinated Dependabot — Mission: `SQUAD-DOCKER-CI-HARDENING-2026-12-24`)**: Expanded `Dockerfile` with Go, Rust (`1.91`), CMake, Protobuf, Cap'n Proto, and `git safe.directory`; removed hardcoded `gemini-*` model fallbacks (`base_agent.py`, `autorepair.py`, `vault_seeder.py`) in favor of config-only `gemini-3.8-flash`; added bidirectional host-to-`/workspaces` path translation, plain external `.git` repository discovery and `compliance_profile: external` exemption, core agent wildcard `bastien-antigravity.*.squad.chat` routing with `task_context`, `GET /api/v1/squad/brains` and `POST /api/v1/squad/brains/reload`, `git init -b develop` and compose wiring in `scaffold_microservice.py`, OpenMFE brain selector and CLI badges (`mfe.js`), CI-aligned local preflight engine (`src/fleet/ci_preflight.py`) wired into `fleet_audit.py` (`--with-tests`) and `FleetCommander` pre-push gating, `DEPENDABOT_HEADER_MISSING` and `DEPENDABOT_UNCOORDINATED_GOMOD_POLICY` rules in `infra_rules.py`, and `Sovereignty.validate_telemetry` role-prompt scoping (`221 passed` in pytest).

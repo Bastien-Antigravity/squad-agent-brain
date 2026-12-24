@@ -33,7 +33,6 @@ from pathlib import Path as pathlibPath
 from subprocess import (
     DEVNULL as subprocessDevnull,
     PIPE as subprocessPipe,
-    STDOUT as subprocessStdout,
     CompletedProcess as subprocessCompletedProcess,
     run as subprocessRun,
 )
@@ -238,10 +237,17 @@ class AutoRepairCoordinator:
 
     def _resolve_model_name(self) -> str:
         configured = self._squad_cap.get("gemini_model")
-        if configured:
-            return str(configured).strip()
+        if isinstance(configured, str) and configured.strip() and not configured.strip().startswith("${"):
+            return configured.strip()
+        llm_slice = self._squad_cap.get("llm")
+        if isinstance(llm_slice, dict):
+            llm_model = llm_slice.get("model")
+            if isinstance(llm_model, str) and llm_model.strip() and not llm_model.strip().startswith("${"):
+                return llm_model.strip()
         env_model = osEnviron.get("GEMINI_MODEL", "").strip()
-        return env_model if env_model else "gemini-2.5-flash"
+        if env_model and not env_model.startswith("${"):
+            return env_model
+        return ""
 
     def _resolve_genai_client(self) -> typeOptional[typeAny]:
         data = getattr(self.config, "data", None)
@@ -437,7 +443,11 @@ class AutoRepairCoordinator:
             "proposed_diff": "",
             "action_hint": payload.get("suggested_action") or f"Inspect {relpath or payload.get('filename', 'service logs')} around line {payload.get('line_number', '?')}",
         }
-        if not self.genai_client:
+        if not self.genai_client or not self.model_name:
+            if self.genai_client and not self.model_name:
+                self.logger.error(
+                    "AutoRepair : Missing 'capabilities.squad_agent.gemini_model' in configuration YAML; deterministic triage active."
+                )
             return default_rca
 
         prompt_body = jsonDumps(
