@@ -214,8 +214,9 @@ class TestCIPreflightAndDependabot(unittestTestCase):
             self.assertNotIn("LIBDISTCONF_PATH", env)
             self.assertNotIn("LIBUNILOG_PATH", env)
             self.assertNotIn("CONFIG_PATH", env)
+            self.assertNotIn("DYLD_LIBRARY_PATH", env)
             self.assertIn(str(lib_dir.resolve()), env.get("LD_LIBRARY_PATH", ""))
-            self.assertIn(str(lib_dir.resolve()), env.get("DYLD_LIBRARY_PATH", ""))
+            self.assertIn(str(lib_dir.resolve()), env.get("DYLD_FALLBACK_LIBRARY_PATH", ""))
 
 
 if __name__ == "__main__":

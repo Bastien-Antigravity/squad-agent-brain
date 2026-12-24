@@ -526,7 +526,13 @@ def _build_clean_preflight_env(
 ) -> typeDict[str, str]:
     """Builds a CI-aligned subprocess environment without leaked parent FFI/config overrides."""
     base_env = dict(osEnviron)
-    for leaked_key in ("LIBDISTCONF_PATH", "LIBUNILOG_PATH", "CONFIG_PATH", "SHARED_CONFIG_PATH"):
+    for leaked_key in (
+        "LIBDISTCONF_PATH",
+        "LIBUNILOG_PATH",
+        "CONFIG_PATH",
+        "SHARED_CONFIG_PATH",
+        "DYLD_LIBRARY_PATH",
+    ):
         base_env.pop(leaked_key, None)
     base_env["PATH"] = resolve_host_toolchain_path(base_env.get("PATH", ""))
     base_env["FLEET_PREFLIGHT_ACTIVE"] = "1"
@@ -536,9 +542,14 @@ def _build_clean_preflight_env(
     local_ffi_dirs = _discover_local_ffi_dirs(repo_path=repo_path)
     if local_ffi_dirs:
         prefix = osPathsep.join(local_ffi_dirs)
-        for lib_var in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
-            existing = base_env.get(lib_var, "")
-            base_env[lib_var] = f"{prefix}{osPathsep}{existing}" if existing else prefix
+        existing_ld = base_env.get("LD_LIBRARY_PATH", "")
+        base_env["LD_LIBRARY_PATH"] = f"{prefix}{osPathsep}{existing_ld}" if existing_ld else prefix
+        existing_dyld = base_env.get("DYLD_FALLBACK_LIBRARY_PATH", "")
+        base_env["DYLD_FALLBACK_LIBRARY_PATH"] = (
+            f"{prefix}{osPathsep}{existing_dyld}"
+            if existing_dyld
+            else f"{prefix}{osPathsep}/usr/local/lib{osPathsep}/usr/lib"
+        )
         if osName == "nt":
             base_env["PATH"] = f"{prefix}{osPathsep}{base_env['PATH']}"
 
