@@ -21,7 +21,7 @@ tags:
 - **Execution Environment**: Vault Python virtual environment (`.venv`) initialized via `src/bootstrap` using `microservice-toolbox` Python bindings.
 - **RAG Engine Integration**: Paired with [`09-RAG-Engine`](../09-RAG-Engine) for semantic context retrieval, interface discovery, and AST code queries.
 - **Shared Libraries**: `microservice-toolbox`, `universal-logger`, `distributed-config`
-- **Database Dependency**: PostgreSQL with dynamic schema `08-Squad-Agent` in `obsidiandb`
+- **Database Dependency**: PostgreSQL with dynamic schema `08-Squad-Agent` in `obsidiandb` (live) and dedicated **`testdb`** (`capabilities.timescale_db.test_db_name: ${TEST_DBNAME:testdb}`) strictly for all database tests, sandbox brains, and test/mock schemas (`test_domain_brain`, `test_rag_engine`, `test_rag_kms_ext`, `clean-dest-brain`, `mock-vault`, `test_*`, `mock-*`).
 - **Configuration Link**: `standalone.yaml -> ../docker-deployment/modes/local/config/native.yaml`
 - **Operational Requirement (`GITHUB_TOKEN`)**: The REST API and OpenMFE dashboard require `GITHUB_TOKEN` in the environment. If unset, `/api/v1/status` returns `healthy: false, status: disabled` and management endpoints return HTTP 403.
 

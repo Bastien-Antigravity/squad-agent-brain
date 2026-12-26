@@ -20,13 +20,13 @@ KEY PARAMETERS:
 - forbidden_branches: Set of branch names that are strictly prohibited ('main').
 """
 
-import os
-import sys
-import argparse
-import subprocess
-from pathlib import Path
-from json import load as jsonLoad, dump as jsonDump
-from typing import Dict, List, Any, Optional
+from argparse import ArgumentParser as argArgumentParser
+from json import dump as jsonDump, load as jsonLoad
+from os import walk as osWalk
+from pathlib import Path as pathlibPath
+from subprocess import run as subprocessRun
+from sys import exit as sysExit
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
 
 from lib.orchestration_lib import setup_terminal, get_logger, get_config, resolve_vault_and_workspace
 
@@ -39,7 +39,7 @@ class InventoryBuilder:
     Core class responsible for discovering repositories and managing the fleet inventory.
     """
 
-    def __init__(self, *, config: Any = None, logger: Any = None, name: Optional[str] = None):
+    def __init__(self, *, config: typeAny = None, logger: typeAny = None, name: typeOptional[str] = None):
         self.config = config or get_config()
         self.logger = logger or get_logger("InventoryBuilder")
         self.Name = name or self.__class__.__name__
@@ -62,7 +62,7 @@ class InventoryBuilder:
         Executes the full inventory building process.
         """
         # Step 0: Branch Guard
-        self._abort_if_self_on_forbidden_branch(script_path=Path(__file__).resolve())
+        self._abort_if_self_on_forbidden_branch(script_path=pathlibPath(__file__).resolve())
 
         self.logger.info(f"{self.Name} : 🔍 Workspace root : {self.workspace_root}")
         self.logger.info(f"{self.Name} : 📄 Inventory path : {self.inventory_path}")
@@ -94,7 +94,7 @@ class InventoryBuilder:
                 source = "auto"
 
             repo_type = self._detect_repo_type(repo_name=name, is_excluded=exclude)
-            entry: Dict[str, Any] = {
+            entry: typeDict[str, typeAny] = {
                 "name": name,
                 "path": repo["path"],
                 "remote": repo["remote"],
@@ -116,7 +116,7 @@ class InventoryBuilder:
             self.logger.info(f"{self.Name} :    {name:<30} {status} [{repo_type}] [{source}]")
 
         # Step 4: Output (preserving domain_workspace / isolated_sandbox / brain_id / ecosystem metadata)
-        payload: Dict[str, Any] = {}
+        payload: typeDict[str, typeAny] = {}
         for meta_key in ("ecosystem", "domain_workspace", "isolated_sandbox", "brain_id"):
             if meta_key in existing:
                 payload[meta_key] = existing[meta_key]
@@ -136,13 +136,13 @@ class InventoryBuilder:
             self.logger.info(f"{self.Name} : 🚀 Registered {len(repositories)} repositories.")
         except Exception as e:
             self.logger.critical(f"{self.Name} : Failed to save inventory: {e}")
-            sys.exit(1)
+            sysExit(1)
 
     # -----------------------------------------------------------------------------------------------
 
-    def _abort_if_self_on_forbidden_branch(self, *, script_path: Path) -> None:
+    def _abort_if_self_on_forbidden_branch(self, *, script_path: pathlibPath) -> None:
         try:
-            res = subprocess.run(
+            res = subprocessRun(
                 ["git", "-C", str(script_path.parent), "rev-parse", "--abbrev-ref", "HEAD"],
                 capture_output=True,
                 text=True,
@@ -154,9 +154,9 @@ class InventoryBuilder:
                     self.logger.critical(
                         f"{self.Name} : [FORBIDDEN BRANCH] build-inventory cannot be run on branch '{branch}'. Aborting."
                     )
-                    sys.exit(1)
-        except Exception:
-            pass
+                    sysExit(1)
+        except Exception as exc:
+            self.logger.debug(f"{self.Name} : Could not check git branch for {script_path.parent}: {exc}")
 
     # -----------------------------------------------------------------------------------------------
 
@@ -173,7 +173,7 @@ class InventoryBuilder:
 
     # -----------------------------------------------------------------------------------------------
 
-    def _is_knowledge_base(self, *, repo_path: Path, workspace_root: Path) -> bool:
+    def _is_knowledge_base(self, *, repo_path: pathlibPath, workspace_root: pathlibPath) -> bool:
         for kb_candidate in (self.vault_root.resolve(), (workspace_root / "obsidian-brain").resolve()):
             if repo_path.resolve() == kb_candidate:
                 return True
@@ -186,11 +186,11 @@ class InventoryBuilder:
 
     # -----------------------------------------------------------------------------------------------
 
-    def _get_git_remote_and_branch(self, *, repo_path: Path) -> tuple:
+    def _get_git_remote_and_branch(self, *, repo_path: pathlibPath) -> tuple:
         remote = ""
         branch = self.MasterBranch
         try:
-            r = subprocess.run(
+            r = subprocessRun(
                 ["git", "-C", str(repo_path), "remote", "get-url", "origin"],
                 capture_output=True,
                 text=True,
@@ -198,11 +198,11 @@ class InventoryBuilder:
             )
             if r.returncode == 0:
                 remote = r.stdout.strip()
-        except Exception:
-            pass
+        except Exception as exc:
+            self.logger.debug(f"{self.Name} : Could not resolve origin remote for {repo_path.name}: {exc}")
 
         try:
-            r = subprocess.run(
+            r = subprocessRun(
                 ["git", "-C", str(repo_path), "rev-parse", "--abbrev-ref", "HEAD"],
                 capture_output=True,
                 text=True,
@@ -214,17 +214,17 @@ class InventoryBuilder:
                     self.logger.warning(
                         f"{self.Name} : [FORBIDDEN BRANCH] {repo_path.name} is on '{branch}'!"
                     )
-        except Exception:
-            pass
+        except Exception as exc:
+            self.logger.debug(f"{self.Name} : Could not resolve active branch for {repo_path.name}: {exc}")
 
         return remote, branch
 
     # -----------------------------------------------------------------------------------------------
 
-    def _discover_repos(self, *, workspace_root: Path) -> List[Dict[str, Any]]:
+    def _discover_repos(self, *, workspace_root: pathlibPath) -> typeList[typeDict[str, typeAny]]:
         found = []
-        for root, dirs, _ in os.walk(str(workspace_root)):
-            p_root = Path(root)
+        for root, dirs, _ in osWalk(str(workspace_root)):
+            p_root = pathlibPath(root)
             if p_root.name in {".git", ".venv", "venv", "node_modules", "target", "bin", "dist"}:
                 dirs.clear()
                 continue
@@ -236,7 +236,7 @@ class InventoryBuilder:
                 try:
                     rel_path = f"./{path.relative_to(workspace_root).as_posix()}"
                 except ValueError:
-                    rel_path = str(path)
+                    continue
 
                 found.append({
                     "name": path.name,
@@ -252,7 +252,7 @@ class InventoryBuilder:
 
     # -----------------------------------------------------------------------------------------------
 
-    def _load_existing_inventory(self, *, inventory_path: Path) -> Dict[str, Any]:
+    def _load_existing_inventory(self, *, inventory_path: pathlibPath) -> typeDict[str, typeAny]:
         if not inventory_path.exists():
             return {"fleet_name": self.FleetName, "master_branch": self.MasterBranch, "repositories": []}
         try:
@@ -264,8 +264,8 @@ class InventoryBuilder:
 
     # -----------------------------------------------------------------------------------------------
 
-    def _build_manual_overrides(self, *, existing: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-        overrides: Dict[str, Dict[str, Any]] = {}
+    def _build_manual_overrides(self, *, existing: typeDict[str, typeAny]) -> typeDict[str, typeDict[str, typeAny]]:
+        overrides: typeDict[str, typeDict[str, typeAny]] = {}
         for repo in existing.get("repositories", []):
             name = repo.get("name")
             if name:
@@ -282,7 +282,7 @@ MInventoryBuilder = InventoryBuilder
 # -----------------------------------------------------------------------------------------------
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build or rebuild inventory.json.")
+    parser = argArgumentParser(description="Build or rebuild inventory.json.")
     parser.add_argument("--dry-run", "-n", action="store_true", help="Scan without writing.")
     args = parser.parse_args()
 

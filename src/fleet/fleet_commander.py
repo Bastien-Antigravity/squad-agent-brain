@@ -55,6 +55,7 @@ from src.fleet.git_ops import (
     execute_vault_sync_impl,
     validate_tag_matches_version,
 )
+from src.fleet.github_pr import execute_github_pr_impl
 from src.fleet.github_sync import (
     _resolve_github_api_token,
     _resolve_github_git_user,
@@ -514,6 +515,40 @@ class FleetCommander:
         )
 
     # -----------------------------------------------------------------------------------------------
+
+    def execute_github_pr(
+        self,
+        *,
+        head_branch: str = "develop",
+        base_branch: str = "main",
+        title: str = "",
+        body: str = "",
+        prune_dependabot: bool = False,
+        prune_restore_tags: bool = False,
+        clean_github: bool = False,
+        reinit_base: bool = False,
+        reinit_sha: str = "",
+        wait_ci: bool = True,
+        ci_timeout_sec: int = 600,
+    ) -> int:
+        """Runs CI-gated GitHub remote hygiene and proposes/updates a release PR (head -> base)."""
+        return execute_github_pr_impl(
+            commander=self,
+            repo_remotes=self.repo_remotes,
+            head_branch=head_branch,
+            base_branch=base_branch,
+            title=title,
+            body=body,
+            prune_dependabot=prune_dependabot,
+            prune_restore_tags=prune_restore_tags,
+            clean_github=clean_github,
+            reinit_base=reinit_base,
+            reinit_sha=reinit_sha,
+            wait_ci=wait_ci,
+            ci_timeout_sec=ci_timeout_sec,
+        )
+
+    # -----------------------------------------------------------------------------------------------
     # COMMAND 2: SYNC
     # -----------------------------------------------------------------------------------------------
 
@@ -965,8 +1000,8 @@ def main() -> None:
         "action",
         nargs="?",
         default="status",
-        choices=["status", "sync", "sync-deps", "vault-sync", "push", "github-sync"],
-        help="Action to perform: status, sync, sync-deps, vault-sync, push, github-sync (default: status)",
+        choices=["status", "sync", "sync-deps", "vault-sync", "push", "github-sync", "pr"],
+        help="Action to perform: status, sync, sync-deps, vault-sync, push, github-sync, pr (default: status)",
     )
     parser.add_argument("--dry-run", action="store_true", help="Simulate operations without making changes")
     parser.add_argument("--repo", "-r", type=str, help="Target a specific repository (or 'active' for workspace repos)")
@@ -977,9 +1012,18 @@ def main() -> None:
     parser.add_argument("--skip-dep-sync", action="store_true", help="Skip automatic Go/Rust lockfile sync and standalone build checks")
     parser.add_argument("--skip-tests", action="store_true", help="Emergency opt-out: skip CI-aligned pre-push unit test gate")
     parser.add_argument("--staged-only", action="store_true", help="For push: commit only pre-staged Git index changes instead of running 'git add .'")
-    parser.add_argument("--no-wait-ci", action="store_true", help="For status: report current GitHub Actions state without waiting for completion")
+    parser.add_argument("--no-wait-ci", action="store_true", help="For status/pr: skip waiting for GitHub Actions completion")
     parser.add_argument("--local-only", action="store_true", help="For status: check local git state only without calling GitHub Actions API")
-    parser.add_argument("--ci-timeout", type=int, default=900, help="For status: max seconds to wait for GitHub Actions CI/GHCR completion (default: 900)")
+    parser.add_argument("--ci-timeout", type=int, default=900, help="For status/pr: max seconds to wait for GitHub Actions CI/GHCR completion (default: 900)")
+    parser.add_argument("--head", type=str, default="develop", help="For pr: source head branch (default: develop)")
+    parser.add_argument("--base", type=str, default="main", help="For pr: target base branch (default: main)")
+    parser.add_argument("--title", type=str, default="", help="For pr: custom Pull Request title")
+    parser.add_argument("--body", type=str, default="", help="For pr: custom Pull Request body")
+    parser.add_argument("--prune-dependabot", action="store_true", help="For pr: close superseded Dependabot PRs and delete dependabot/* branches")
+    parser.add_argument("--prune-restore-tags", action="store_true", help="For pr: delete temporary restore* tags remotely & locally (preserves v* tags)")
+    parser.add_argument("--clean-github", action="store_true", help="For pr: full GitHub hygiene (Dependabot, restore tags, draft releases, stale caches, obsolete runs, metadata)")
+    parser.add_argument("--reinit-base", action="store_true", help="For pr (--repo only): cleanly re-initialize base branch to head's initial root commit while preserving branch protection")
+    parser.add_argument("--reinit-sha", type=str, default="", help="For pr (--reinit-base): optional explicit ancestor commit SHA for base branch re-initialization")
 
     args = parser.parse_args()
 
@@ -1025,6 +1069,22 @@ def main() -> None:
             commander.execute_vault_sync(commit_msg=args.message)
         elif args.action == "github-sync":
             failures = commander.execute_github_sync()
+            if failures > 0:
+                sysExit(1)
+        elif args.action == "pr":
+            failures = commander.execute_github_pr(
+                head_branch=args.head,
+                base_branch=args.base,
+                title=args.title,
+                body=args.body,
+                prune_dependabot=args.prune_dependabot,
+                prune_restore_tags=args.prune_restore_tags,
+                clean_github=args.clean_github,
+                reinit_base=args.reinit_base,
+                reinit_sha=args.reinit_sha,
+                wait_ci=not args.no_wait_ci,
+                ci_timeout_sec=args.ci_timeout,
+            )
             if failures > 0:
                 sysExit(1)
         elif args.action == "push":

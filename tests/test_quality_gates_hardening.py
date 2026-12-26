@@ -19,7 +19,7 @@ KEY PARAMETERS:
 from datetime import datetime as dtDateTime, timezone as dtTimezone
 from json import loads as jsonLoads
 from pathlib import Path as pathlibPath
-from unittest.mock import MagicMock as mockMagicMock
+from unittest.mock import MagicMock as mockMagicMock, patch as mockPatch
 
 from fastapi import FastAPI as fastapiFastAPI
 from fastapi.testclient import TestClient as fastapiTestClient
@@ -334,3 +334,391 @@ def test_github_ci_status_waits_for_chained_ghcr_and_ignores_dependabot(tmp_path
     assert statuses["svc-fail"]["ok"] is False
     assert statuses["svc-fail"]["label"] == "CI:OK GHCR:FAIL"
     assert any(r[0] == "svc-fail" and "actions/runs/11" in r[2] for r in fails)
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_audit_tier0_pure_config_blocks_safe_socket_env_leaks(tmp_path: pathlibPath) -> None:
+    """SAFE_SOCKET_ENV_LEAK blocks BASTIEN_TLS_*, STRICT_LOGGER, CONTAINER, and /etc/bastien/tls in safe-socket."""
+    from src.auditing.compliance.infra_rules import audit_tier0_pure_config_impl
+
+    ss_src = tmp_path / "safe-socket" / "src" / "utils" / "leak.go"
+    ss_src.parent.mkdir(parents=True)
+    bad_code = (
+        "package utils\n"
+        "import \"os\"\n"
+        "func bad() string {\n"
+        "    _ = os.Getenv(\"BASTIEN_TLS_MODE\")\n"
+        "    _ = os.Getenv(\"STRICT_LOGGER\")\n"
+        "    _ = os.Getenv(\"CONTAINER\")\n"
+        "    return \"/etc/bastien/tls\"\n"
+        "}\n"
+    )
+    ss_src.write_text(bad_code, encoding="utf-8")
+
+    violations = audit_tier0_pure_config_impl(
+        file_path=ss_src,
+        ext=".go",
+        content=bad_code,
+        lines=bad_code.splitlines(),
+    )
+    assert len(violations) == 4
+    assert all(v["rule"] == "SAFE_SOCKET_ENV_LEAK" for v in violations)
+
+    # Non-safe-socket repos must not be flagged by this Tier-0 rule
+    other = tmp_path / "config-server" / "src" / "tls.go"
+    other.parent.mkdir(parents=True)
+    other.write_text(bad_code, encoding="utf-8")
+    assert audit_tier0_pure_config_impl(
+        file_path=other,
+        ext=".go",
+        content=bad_code,
+        lines=bad_code.splitlines(),
+    ) == []
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_audit_tier1_distconf_dynamism_blocks_env_and_fallback_leaks(tmp_path: pathlibPath) -> None:
+    """DISTCONF_ENV_OR_FALLBACK_LEAK blocks STRICT_LOGGER and out-of-loader env/127.0.0.1 fallbacks in distributed-config."""
+    from src.auditing.compliance.infra_rules import audit_tier1_distconf_dynamism_impl
+
+    net_src = tmp_path / "distributed-config" / "src" / "network" / "client.go"
+    net_src.parent.mkdir(parents=True)
+    bad_code = (
+        "package network\n"
+        "import \"os\"\n"
+        "func bad() string {\n"
+        "    _ = os.Getenv(\"CUSTOM_ENV\")\n"
+        "    return \"127.0.0.1\"\n"
+        "}\n"
+    )
+    net_src.write_text(bad_code, encoding="utf-8")
+    violations = audit_tier1_distconf_dynamism_impl(
+        file_path=net_src,
+        ext=".go",
+        content=bad_code,
+        lines=bad_code.splitlines(),
+    )
+    assert len(violations) == 2
+    assert all(v["rule"] == "DISTCONF_ENV_OR_FALLBACK_LEAK" for v in violations)
+
+    # STRICT_LOGGER is blocked everywhere inside distributed-config (including src/utils)
+    util_src = tmp_path / "distributed-config" / "src" / "utils" / "logger.go"
+    util_src.parent.mkdir(parents=True)
+    strict_code = 'package utils\nimport "os"\nfunc x() { _ = os.Getenv("STRICT_LOGGER") }\n'
+    util_src.write_text(strict_code, encoding="utf-8")
+    strict_v = audit_tier1_distconf_dynamism_impl(
+        file_path=util_src,
+        ext=".go",
+        content=strict_code,
+        lines=strict_code.splitlines(),
+    )
+    assert len(strict_v) == 1
+    assert strict_v[0]["rule"] == "DISTCONF_ENV_OR_FALLBACK_LEAK"
+
+    # CloudStrategy documented bootstrap envs (CONFIG_PATH, NAME, CHECK_TEST_IPS) remain permitted
+    cloud_src = tmp_path / "distributed-config" / "src" / "strategies" / "cloud.go"
+    cloud_src.parent.mkdir(parents=True)
+    ok_cloud = 'package strategies\nimport "os"\nfunc ok() { _ = os.Getenv("CONFIG_PATH"); _ = os.Getenv("CHECK_TEST_IPS") }\n'
+    cloud_src.write_text(ok_cloud, encoding="utf-8")
+    assert audit_tier1_distconf_dynamism_impl(
+        file_path=cloud_src,
+        ext=".go",
+        content=ok_cloud,
+        lines=ok_cloud.splitlines(),
+    ) == []
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_fleet_commander_github_pr_and_hygiene(tmp_path: pathlibPath) -> None:
+    """execute_github_pr_impl verifies CI, prunes Dependabot PRs/branches & restore* tags (keeping v0.0.1), and opens a PR."""
+    from src.fleet.github_pr import execute_github_pr_impl
+
+    repo_dir = tmp_path / "distributed-config"
+    repo_dir.mkdir(parents=True)
+
+    api_calls = []
+
+    def _fake_req(*, method: str, url: str, token: str, payload=None):
+        api_calls.append((method, url, payload))
+        if method == "GET" and "/pulls?state=open&per_page=50" in url:
+            return 200, [
+                {"number": 15, "head": {"ref": "dependabot/cargo/distconf/rust/libloading-0.9"}, "user": {"login": "dependabot[bot]"}},
+                {"number": 99, "head": {"ref": "feature/human-work"}, "user": {"login": "bastien"}},
+            ]
+        if method == "GET" and "/branches?per_page=100" in url:
+            return 200, [
+                {"name": "develop"},
+                {"name": "main"},
+                {"name": "dependabot/cargo/distconf/rust/libloading-0.9"},
+            ]
+        if method == "GET" and "/tags?per_page=100" in url:
+            return 200, [
+                {"name": "v0.0.1"},
+                {"name": "restore-point/ecosystem-hardening-20261123"},
+                {"name": "restore/pre-hardening-2026-11-20"},
+            ]
+        if method == "GET" and "head=Bastien-Antigravity:develop&base=main" in url:
+            return 200, []
+        if method == "POST" and url.endswith("/pulls"):
+            return 201, {"number": 26, "html_url": "https://github.com/Bastien-Antigravity/distributed-config/pull/26"}
+        if method == "DELETE":
+            return 204, {}
+        return 200, {}
+
+    def _fake_ci(*, commander, repo_entries, wait_ci, timeout_sec):
+        return {"distributed-config": {"ok": True, "label": "CI:OK", "pending": False}}, []
+
+    git_cmds = []
+
+    def _fake_run_cmd(cmd, cwd):
+        git_cmds.append(cmd)
+        if cmd[:2] == ["git", "rev-parse"] and "origin/develop" in cmd:
+            return "abc1234567890", ""
+        if cmd[:2] == ["git", "rev-parse"] and "origin/main" in cmd:
+            return "000111222", ""
+        if cmd[:2] == ["git", "rev-parse"] and "--abbrev-ref" in cmd:
+            return "develop", ""
+        if cmd[:2] == ["git", "log"] and "--format=%ct" in cmd:
+            return "1700000000", ""
+        if cmd[:2] == ["git", "log"]:
+            return "abc1234 feat: rc hardening", ""
+        if cmd[:2] == ["git", "for-each-ref"]:
+            return "origin/dependabot/cargo/distconf/rust/libloading-0.9", ""
+        if cmd[:2] == ["git", "tag"] and "-l" in cmd:
+            return "v0.0.1\nrestore-point-pre-wiretap\nrestore/pre-packaging-2026-11-19\n", ""
+        return "", ""
+
+    commander = mockMagicMock()
+    commander.base_path = str(tmp_path)
+    commander.repos = ["distributed-config"]
+    commander.dry_run = False
+    commander.config = None
+    commander._run_command.side_effect = _fake_run_cmd
+
+    with mockPatch("src.fleet.github_pr._resolve_github_api_token", return_value="fake-token"):
+        rc = execute_github_pr_impl(
+            commander=commander,
+            repo_remotes={"distributed-config": "https://github.com/Bastien-Antigravity/distributed-config.git"},
+            title="release(distributed-config): RC hardening",
+            prune_dependabot=True,
+            prune_restore_tags=True,
+            wait_ci=True,
+            request_fn=_fake_req,
+            ci_resolver=_fake_ci,
+        )
+
+    assert rc == 0
+    # Dependabot PR #15 closed (human PR #99 untouched)
+    assert any(m == "PATCH" and u.endswith("/pulls/15") and p == {"state": "closed"} for m, u, p in api_calls)
+    assert not any("/pulls/99" in u for _, u, _ in api_calls)
+    # Remote dependabot branch deleted
+    assert any(m == "DELETE" and u.endswith("/git/refs/heads/dependabot/cargo/distconf/rust/libloading-0.9") for m, u, _ in api_calls)
+    # Restore tags deleted remotely & locally, v0.0.1 preserved
+    assert any(m == "DELETE" and u.endswith("/git/refs/tags/restore-point/ecosystem-hardening-20261123") for m, u, _ in api_calls)
+    assert not any("v0.0.1" in u for _, u, _ in api_calls)
+    assert ["git", "tag", "-d", "restore-point-pre-wiretap"] in git_cmds
+    assert ["git", "tag", "-d", "v0.0.1"] not in git_cmds
+    # Release PR created
+    assert any(m == "POST" and u.endswith("/pulls") and p["head"] == "develop" and p["base"] == "main" for m, u, p in api_calls)
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_audit_relative_source_path_safety_blocks_silent_abs_fallback_and_frontmatter(tmp_path: pathlibPath) -> None:
+    """Compliance rules block silent absolute-path fallbacks, absolute ChunkMetadata source_path, and bad vault frontmatter."""
+    from src.auditing.compliance.infra_rules import audit_relative_source_path_safety_impl
+
+    bad_py = tmp_path / "pipeline.py"
+    bad_src = (
+        "def index(abs_path, ws_root):\n"
+        "    try:\n"
+        "        rel_path = str(abs_path.resolve().relative_to(ws_root.resolve()))\n"
+        "    except ValueError:\n"
+        "        rel_path = str(abs_path)\n"
+        "    meta = ChunkMetadata(source_path='/Users/imac/Desktop/leak.md')\n"
+        "    raw = {'source_path': abs_path}\n"
+        "    return rel_path, meta, raw\n"
+    )
+    bad_py.write_text(bad_src, encoding="utf-8")
+    violations = audit_relative_source_path_safety_impl(
+        file_path=bad_py,
+        ext=".py",
+        content=bad_src,
+        lines=bad_src.splitlines(),
+    )
+    rules = [v["rule"] for v in violations]
+    assert "SILENT_ABSOLUTE_PATH_FALLBACK" in rules
+    assert rules.count("ABSOLUTE_CHUNK_SOURCE_PATH") == 2
+
+    clean_py = tmp_path / "clean_pipeline.py"
+    clean_src = (
+        "def index(abs_path, ws_root):\n"
+        "    rel_obj = resolve_relative_to_root(target=abs_path, root=ws_root)\n"
+        "    if rel_obj is None:\n"
+        "        return None\n"
+        "    rel_path = rel_obj.as_posix()\n"
+        "    return ChunkMetadata(source_path=rel_path)\n"
+    )
+    clean_py.write_text(clean_src, encoding="utf-8")
+    assert audit_relative_source_path_safety_impl(
+        file_path=clean_py,
+        ext=".py",
+        content=clean_src,
+        lines=clean_src.splitlines(),
+    ) == []
+
+    # Sovereignty frontmatter source_path guard
+    taxonomy = tmp_path / "tag_taxonomy.md"
+    taxonomy.write_text("# Taxonomy\n", encoding="utf-8")
+    sov = Sovereignty(taxonomy, tmp_path)
+    bad_note = (
+        "---\n"
+        "microservice: core-kms\n"
+        "type: note\n"
+        "status: active\n"
+        "source_path: /Users/imac/Desktop/Bastien-Antigravity/obsidian-brain/07-Core-KMS/AI-Session-State.md\n"
+        "---\n"
+        "# Bad Note\n"
+    )
+    assert sov.validate_frontmatter(bad_note, "bad.md") is False
+    assert any("Invalid frontmatter source_path" in err for err in sov.errors)
+
+    good_note = (
+        "---\n"
+        "microservice: core-kms\n"
+        "type: note\n"
+        "status: active\n"
+        "source_path: obsidian-brain/07-Core-KMS/AI-Session-State.md\n"
+        "---\n"
+        "# Good Note\n"
+    )
+    sov_ok = Sovereignty(taxonomy, tmp_path)
+    assert sov_ok.validate_frontmatter(good_note, "good.md") is True
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_fleet_commander_pr_clean_github_reinit_base_and_fleet_guard(tmp_path: pathlibPath) -> None:
+    """execute_github_pr_impl refuses --reinit-base in --fleet mode, cleans draft releases/caches/runs, and preserves branch protection."""
+    from src.fleet.github_pr import execute_github_pr_impl
+
+    repo_dir = tmp_path / "distributed-config"
+    repo_dir.mkdir(parents=True)
+    (repo_dir / "README.md").write_text("---\nlanguage: go\n---\n# Distributed Config\n\nA hardened distributed configuration engine.\n", encoding="utf-8")
+
+    # 1. --fleet + --reinit-base MUST fail fast
+    fleet_cmd = mockMagicMock()
+    fleet_cmd.base_path = str(tmp_path)
+    fleet_cmd.repos = ["distributed-config", "safe-socket"]
+    fleet_cmd.single_mode = False
+    fleet_cmd.dry_run = False
+    fleet_cmd.config = None
+    assert execute_github_pr_impl(
+        commander=fleet_cmd,
+        repo_remotes={"distributed-config": "https://github.com/Bastien-Antigravity/distributed-config.git"},
+        reinit_base=True,
+    ) == 1
+
+    # 2. Single-repo --clean-github --reinit-base
+    api_calls = []
+
+    def _fake_req(*, method: str, url: str, token: str, payload=None):
+        api_calls.append((method, url, payload))
+        if method == "GET" and "/releases?" in url:
+            return 200, [
+                {"id": 101, "tag_name": "v1.9.9", "draft": True},
+                {"id": 102, "tag_name": "v0.0.1", "draft": False},
+            ]
+        if method == "GET" and "/actions/caches?" in url:
+            return 200, {
+                "actions_caches": [
+                    {"id": 201, "ref": "refs/pull/24/merge"},
+                    {"id": 202, "ref": "refs/heads/develop"},
+                ]
+            }
+        if method == "GET" and "/actions/runs?" in url:
+            return 200, {
+                "workflow_runs": [
+                    {"id": 301, "name": "Fleet CI", "head_branch": "develop", "head_sha": "head999", "status": "completed", "conclusion": "success"},
+                    {"id": 302, "name": "Fleet CI", "head_branch": "dependabot/go/x", "head_sha": "old111", "status": "completed", "conclusion": "failure"},
+                ]
+            }
+        if method == "GET" and "/branches/main/protection" in url:
+            return 200, {
+                "enforce_admins": {"enabled": True},
+                "required_pull_request_reviews": {"required_approving_review_count": 0, "dismiss_stale_reviews": False},
+                "allow_force_pushes": {"enabled": False},
+                "allow_deletions": {"enabled": False},
+            }
+        if method == "GET" and "head=Bastien-Antigravity:develop&base=main" in url:
+            # First call inside reinit closes old PR #26; second call inside PR creation sees none open
+            seen = sum(1 for m, u, _ in api_calls if m == "GET" and "head=Bastien-Antigravity:develop&base=main" in u)
+            return (200, [{"number": 26}]) if seen == 1 else (200, [])
+        if method == "POST" and url.endswith("/pulls"):
+            return 201, {"number": 27, "html_url": "https://github.com/Bastien-Antigravity/distributed-config/pull/27"}
+        if method in ("DELETE", "PATCH", "PUT"):
+            return 200, {}
+        return 200, []
+
+    def _fake_ci(*, commander, repo_entries, wait_ci, timeout_sec):
+        return {"distributed-config": {"ok": True, "label": "CI:OK", "pending": False}}, []
+
+    def _fake_run_cmd(cmd, cwd):
+        if cmd[:2] == ["git", "rev-parse"] and "origin/develop" in cmd:
+            return "head999", ""
+        if cmd[:3] == ["git", "rev-list", "--max-parents=0"]:
+            return "root000", ""
+        if cmd[:3] == ["git", "merge-base", "--is-ancestor"]:
+            return "", ""
+        if cmd[:2] == ["git", "rev-parse"] and "--abbrev-ref" in cmd:
+            return "develop", ""
+        if cmd[:2] == ["git", "log"] and "--format=%ct" in cmd:
+            return "1700000000", ""
+        if cmd[:2] == ["git", "log"]:
+            return "head999 feat: rc hardening", ""
+        return "", ""
+
+    cmd = mockMagicMock()
+    cmd.base_path = str(tmp_path)
+    cmd.repos = ["distributed-config"]
+    cmd.single_mode = True
+    cmd.dry_run = False
+    cmd.config = None
+    cmd._run_command.side_effect = _fake_run_cmd
+
+    with mockPatch("src.fleet.github_pr._resolve_github_api_token", return_value="fake-token"):
+        rc = execute_github_pr_impl(
+            commander=cmd,
+            repo_remotes={"distributed-config": "https://github.com/Bastien-Antigravity/distributed-config.git"},
+            title="release(distributed-config): clean RC",
+            clean_github=True,
+            reinit_base=True,
+            wait_ci=True,
+            request_fn=_fake_req,
+            ci_resolver=_fake_ci,
+        )
+
+    assert rc == 0
+    # Draft release 101 deleted, published release 102 (v0.0.1) preserved
+    assert any(m == "DELETE" and u.endswith("/releases/101") for m, u, _ in api_calls)
+    assert not any("/releases/102" in u for _, u, _ in api_calls)
+    # Stale PR cache 201 deleted, develop cache 202 preserved
+    assert any(m == "DELETE" and u.endswith("/actions/caches/201") for m, u, _ in api_calls)
+    assert not any("/actions/caches/202" in u for _, u, _ in api_calls)
+    # Obsolete run 302 deleted, latest green Fleet CI run 301 preserved
+    assert any(m == "DELETE" and u.endswith("/actions/runs/302") for m, u, _ in api_calls)
+    assert not any("/actions/runs/301" in u for _, u, _ in api_calls)
+    # Old PR #26 closed, protection lifted -> ref force-updated to root000 -> protection restored -> fresh PR #27 opened
+    assert any(m == "PATCH" and u.endswith("/pulls/26") and p == {"state": "closed"} for m, u, p in api_calls)
+    assert any(m == "DELETE" and u.endswith("/branches/main/protection") for m, u, _ in api_calls)
+    assert any(m == "PATCH" and u.endswith("/git/refs/heads/main") and p == {"sha": "root000", "force": True} for m, u, p in api_calls)
+    assert any(m == "PUT" and u.endswith("/branches/main/protection") and p["enforce_admins"] is True for m, u, p in api_calls)
+    assert any(m == "POST" and u.endswith("/pulls") and p["head"] == "develop" and p["base"] == "main" for m, u, p in api_calls)

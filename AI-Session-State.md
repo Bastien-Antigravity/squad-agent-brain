@@ -46,3 +46,19 @@ tags:
 ## 2026-12-26 (UTC) — CI Preflight Host `.env` Isolation & Scaffold Unit Test Offline Isolation (Mission: `WEB-MULTIBRAIN-FLEET-SYNC-2026-12-26`)
 - Hardened `_build_clean_preflight_env` (`src/fleet/ci_preflight.py`) to strip host/Docker `.env` variables (`HOST_IP`, `DOCKER_ENV`, `BASTIEN_TLS_*`, `EXTRA_WORKSPACES_*`) before running Zone 1 polyglot unit test preflights.
 - Isolated `tests/test_scaffold_brain.py` from `HOST_IP` and live `09-RAG-Engine` workspace registration/teardown HTTP calls so unit tests never mutate `09-RAG-Engine/workspaces.yaml`.
+
+
+---
+
+## 2026-12-26 (UTC) — Ecosystem `testdb` Isolation, `TEST_DB_ISOLATION_VIOLATION` Audit Rule & Agent Skill Sync
+- Keyed `src/lib/pg_pool.py` pools by `db_name`, added `resolve_test_db_name` / `assert_schema_allowed_in_database`, and enforced cold-path fail-fast test-schema protection in `src/memory/postgres_store.py`.
+- Updated `src/lifecycle/brain_templates/{yaml_seeder,vault_seeder}.py` and `src/lifecycle/scaffold_new_brain.py` so `--sandbox` and ephemeral test brains target `testdb` and never register into live `09-RAG-Engine/workspaces.yaml`.
+- Added mechanical compliance rule `TEST_DB_ISOLATION_VIOLATION` in `src/auditing/compliance/infra_rules.py` (covered in `tests/test_new_tools.py`), updated `Timescale-Data-Specialist.md`, `Prompt-QA.md`, `Prompt-Sentinel.md`, and `src/fleet/convert_agents.py`, and regenerated all 23 `.agents/skills/*/SKILL.md` personas with 100% coherence.
+
+
+---
+
+## 2026-12-26 (UTC) — RC Hardening Audit Gates, Relative `source_path` Compliance & Standard `./fleet.sh pr` Engine
+- Added mechanical compliance rules `SAFE_SOCKET_ENV_LEAK`, `DISTCONF_ENV_OR_FALLBACK_LEAK`, `SILENT_ABSOLUTE_PATH_FALLBACK`, and `ABSOLUTE_CHUNK_SOURCE_PATH` in `src/auditing/compliance/infra_rules.py` (wired into `validate_compliance.py`), plus frontmatter `source_path` validation in `src/lib/sovereignty.py` (cleaning pre-existing `sovereignty.py` & `build_inventory.py` fallbacks).
+- Implemented standard FleetCommander Release PR & GitHub Hygiene engine (`src/fleet/github_pr.py`, `./fleet.sh pr`) supporting CI gating, `--prune-dependabot`, `--prune-restore-tags`, `--clean-github` (draft releases, stale PR caches, obsolete workflow runs, repo metadata sync), and single-repo-guarded `--reinit-base` (preserving branch protection via snapshot/restore).
+- Verified `tests/test_quality_gates_hardening.py` (13/13 passed) and `validate-compliance --strict-imports --strict-lean` (`ALL CLEAR`).

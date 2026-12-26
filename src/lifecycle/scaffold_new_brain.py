@@ -425,7 +425,8 @@ def scaffold_brain(
     if launch_docker and not dry_run:
         launch_satellite_docker(target_path, target_name, sa_port)
 
-    if not dry_run:
+    is_ephemeral_test_dir = "test_brain_scaffold_" in str(target_path).replace("\\", "/")
+    if not dry_run and not sandbox and not is_ephemeral_test_dir:
         _register_workspace_with_rag(target_name, target_path, logger)
 
     logger.info(f"ScaffoldNewBrain : SUCCESS! Your new Command Center is ready at: {target_path}")

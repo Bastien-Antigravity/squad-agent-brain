@@ -158,6 +158,7 @@ tags:
    - **Triple-Block Header** (`ESSENTIAL PROCESS`, `DATA FLOW`, `KEY PARAMETERS`) on all non-test source files + horizontal dividers (`77` dashes for Go/C++/SQL, `95` dashes for Python/Rust).
    - **Python**: Shebang + `# coding:utf-8`, granular camelCase stdlib/external aliases (`from os.path import join as osPathJoin`), single-line combined module imports, NO aliasing of local `src.*` imports, One-Class Rule, keyword-only `*` on >1 arg methods, and `self.logger.info(f"{{self.Name}} : {{msg}}")`.
    - **Go**: 4-block imports, idiomatic unprefixed nouns on both models and interfaces (`StatusPayload`, `Service`, `Logger` — no `M` or `I` prefixes), `GOPRIVATE=github.com/Bastien-Antigravity/*`.
+   - **Database Test Isolation (`testdb`)**: ALL database tests and test/mock/sandbox schemas (`test_*`, `mock-*`, `clean-dest-brain`, `mock-vault`, `test_domain_brain`, etc.) MUST target the dedicated ecosystem `testdb` database (`capabilities.timescale_db.test_db_name`), NEVER `obsidiandb` or `maindb`.
    - **Anti-Drift (`11-Code-Doc`) & BDD (`02-Business-BDD`)**: Author `FEAT-*.md` specs in `{target_name}/02-Business-BDD/02-Behavior-Specs/<svc>/` before implementation and hand off to `@obsidian-brain:orchestrator` when coordinating cross-fleet changes.
 """
     create_file(workspace_dest / "AGENTS.md", workspace_agents_md, dry_run)
@@ -480,7 +481,14 @@ def seed_satellite_brain_files(
         or (fleet_mode == "auto" and resolve_active_fleet_host(bootstrap.config) == "127.0.0.2")
     )
     if sandbox:
-        isolated_yaml = generate_sandbox_standalone_yaml(vault_root, target_name, sa_port, sa_grpc_port, fleet_mode=fleet_mode)
+        isolated_yaml = generate_sandbox_standalone_yaml(
+            vault_root,
+            target_name,
+            sa_port,
+            sa_grpc_port,
+            fleet_mode=fleet_mode,
+            sandbox=True,
+        )
         create_file(target_path / "standalone.yaml", isolated_yaml, dry_run)
         seed_sandbox_repo_control(target_path, target_name, sa_port, dry_run)
         config_link_doc = "standalone.yaml (Self-contained sandbox profile)"

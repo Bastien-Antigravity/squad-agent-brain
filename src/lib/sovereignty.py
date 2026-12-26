@@ -142,8 +142,32 @@ class Sovereignty:
         
         for field in missing:
             self.log_error(f"[{file_name}] Missing mandatory field: '{field}'")
-            
-        return len(missing) == 0
+
+        source_path_valid = True
+        for raw_line in yaml_block.splitlines():
+            stripped_line = raw_line.strip()
+            if stripped_line.startswith("source_path:"):
+                raw_val = stripped_line.split(":", 1)[1].strip().strip("'\"")
+                if raw_val:
+                    norm_val = raw_val.replace("\\", "/")
+                    seg_parts = norm_val.split("/")
+                    is_drive = len(raw_val) >= 2 and raw_val[0].isalpha() and raw_val[1] == ":"
+                    if (
+                        raw_val.startswith("/")
+                        or raw_val.startswith("\\")
+                        or is_drive
+                        or "://" in raw_val
+                        or ".." in seg_parts
+                        or "." in seg_parts
+                    ):
+                        self.log_error(
+                            f"[{file_name}] Invalid frontmatter source_path '{raw_val}' "
+                            "(must be workspace-relative; absolute paths, URLs, and path traversal are forbidden)."
+                        )
+                        source_path_valid = False
+                break
+
+        return len(missing) == 0 and source_path_valid
 
     def validate_taxonomy(self, content: str, file_name: str):
         """Ensures mandatory and transversal tags are present."""
@@ -414,7 +438,7 @@ class Sovereignty:
                     if rel_path.parts and rel_path.parts[0] == self.vault_root.name:
                         rel_path = pathlibPath(*rel_path.parts[1:])
                 except ValueError:
-                    rel_path = path
+                    rel_path = pathlibPath(path.name)
 
             parts = rel_path.parts
             zone = parts[0] if parts else ""

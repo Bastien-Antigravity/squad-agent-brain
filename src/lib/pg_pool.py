@@ -20,9 +20,17 @@ KEY PARAMETERS:
 
 from atexit import register as atexitRegister
 from contextlib import contextmanager as contextlibContextmanager, suppress as contextlibSuppress
+from os import getenv as osGetenv
 from pathlib import Path as pathlibPath
 from threading import RLock as threadRLock
-from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
+from typing import (
+    Any as typeAny,
+    Dict as typeDict,
+    FrozenSet as typeFrozenSet,
+    List as typeList,
+    Optional as typeOptional,
+    Tuple as typeTuple,
+)
 
 try:
     from psycopg2 import connect as pgConnect
@@ -34,7 +42,88 @@ except ImportError:
     HAS_POSTGRES = False
 
 _pool_instance: typeOptional[typeAny] = None
+_pools_by_db: typeDict[str, typeAny] = {}
 _pool_lock = threadRLock()
+
+PROTECTED_PRODUCTION_DATABASES: typeFrozenSet[str] = frozenset({"obsidiandb", "maindb"})
+
+KNOWN_TEST_SCHEMAS: typeFrozenSet[str] = frozenset({
+    "test_domain_brain",
+    "test-domain-brain",
+    "test_rag_engine",
+    "test_rag_kms_ext",
+    "clean-dest-brain",
+    "mock-vault",
+    "docker-bridge-brain",
+    "docker-sandbox-brain",
+})
+
+_TEST_SCHEMA_PREFIXES: typeTuple[str, ...] = (
+    "test_",
+    "test-",
+    "mock_",
+    "mock-",
+    "clean-dest-",
+)
+
+_TEST_SCHEMA_SUFFIXES: typeTuple[str, ...] = (
+    "-sandbox-brain",
+    "_sandbox_brain",
+    "_test",
+    "-test",
+)
+
+# -----------------------------------------------------------------------------------------------
+
+
+def is_test_or_ephemeral_schema(schema_name: typeOptional[str]) -> bool:
+    """Returns True when schema_name belongs to a test, mock, or ephemeral sandbox fixture."""
+    if not schema_name:
+        return False
+    clean = str(schema_name).strip().strip('"').lower()
+    if not clean:
+        return False
+    if clean in KNOWN_TEST_SCHEMAS:
+        return True
+    return clean.startswith(_TEST_SCHEMA_PREFIXES) or clean.endswith(_TEST_SCHEMA_SUFFIXES)
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def resolve_test_db_name(config: typeAny) -> str:
+    """Resolves ecosystem testdb name from capabilities.timescale_db.test_db_name (never obsidiandb/maindb)."""
+    raw_data = getattr(config, "data", None)
+    caps = raw_data.get("capabilities", {}) if isinstance(raw_data, dict) else (config.get("capabilities", {}) if isinstance(config, dict) else {})
+    ts_cap = caps.get("timescale_db", {}) if isinstance(caps, dict) else {}
+    raw_name = (
+        (ts_cap.get("test_db_name") if isinstance(ts_cap, dict) else None)
+        or osGetenv("TEST_DBNAME")
+        or "testdb"
+    )
+    resolved = str(raw_name).strip() or "testdb"
+    if resolved.lower() in PROTECTED_PRODUCTION_DATABASES:
+        raise ValueError(
+            f"Ecosystem testdb Isolation Violation: test_db_name resolved to production database '{resolved}'. "
+            "All database tests and test schemas must target 'testdb'."
+        )
+    return resolved
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def assert_schema_allowed_in_database(*, schema_name: typeOptional[str], db_name: typeOptional[str]) -> None:
+    """Cold-path fail-fast guard refusing test/ephemeral schema creation inside obsidiandb or maindb."""
+    if not is_test_or_ephemeral_schema(schema_name) or not db_name:
+        return
+    clean_db = str(db_name).strip().lower()
+    if clean_db in PROTECTED_PRODUCTION_DATABASES:
+        raise ValueError(
+            f"Ecosystem testdb Isolation Violation: Test/ephemeral schema '{schema_name}' "
+            f"cannot be initialized in production database '{db_name}'. "
+            "Target 'testdb' (capabilities.timescale_db.test_db_name) exclusively."
+        )
 
 # -----------------------------------------------------------------------------------------------
 
@@ -86,18 +175,18 @@ def _build_ssl_kwargs(config: typeAny, timescale_db: typeDict[str, typeAny]) -> 
 # -----------------------------------------------------------------------------------------------
 
 
-def get_pg_pool(*, config: typeAny, logger: typeAny) -> typeOptional[typeAny]:
+def get_pg_pool(
+    *,
+    config: typeAny,
+    logger: typeAny,
+    db_name: typeOptional[str] = None,
+) -> typeOptional[typeAny]:
     """
-    Retrieves the shared ThreadedConnectionPool instance, lazily initializing it under _pool_lock.
+    Retrieves a shared ThreadedConnectionPool instance keyed by target database name,
+    lazily initializing it under _pool_lock.
     """
     global _pool_instance
-    if _pool_instance is not None:
-        return _pool_instance
-
     with _pool_lock:
-        if _pool_instance is not None:
-            return _pool_instance
-
         if not HAS_POSTGRES:
             logger.warning("SharedPool : psycopg2-binary is not installed in the active environment.")
             return None
@@ -125,16 +214,23 @@ def get_pg_pool(*, config: typeAny, logger: typeAny) -> typeOptional[typeAny]:
         if not user or not password:
             logger.warning("SharedPool : Missing required database credentials in capability 'timescale_db'.")
             return None
-        db_name = (
-            local_sa.get("db_name")
+        resolved_db_name = (
+            db_name
+            or local_sa.get("db_name")
             or sa_cap.get("db_name")
             or rag_cap.get("db_name")
             or wd_cap.get("db_name")
             or timescale_db.get("db_name")
         )
-        if not db_name:
+        if not resolved_db_name:
             logger.warning("SharedPool : Missing required 'db_name' in squad_agent / rag_engine / timescale_db config.")
             return None
+        resolved_db_name = str(resolved_db_name).strip()
+
+        pool_key = f"{host}:{port}/{resolved_db_name}@{user}"
+        existing_pool = _pools_by_db.get(pool_key)
+        if existing_pool is not None:
+            return existing_pool
 
         # Decrypt password via validated AppConfig decryptor
         try:
@@ -144,7 +240,7 @@ def get_pg_pool(*, config: typeAny, logger: typeAny) -> typeOptional[typeAny]:
 
         ssl_kwargs = _build_ssl_kwargs(config, timescale_db)
         logger.info(
-            f"SharedPool : Connecting to {host}:{port} (database={db_name}, user={user}, sslmode={ssl_kwargs['sslmode']})"
+            f"SharedPool : Connecting to {host}:{port} (database={resolved_db_name}, user={user}, sslmode={ssl_kwargs['sslmode']})"
         )
 
         # Ensure database exists dynamically (gracefully bypassed for least-privilege roles without postgres DB access)
@@ -160,29 +256,31 @@ def get_pg_pool(*, config: typeAny, logger: typeAny) -> typeOptional[typeAny]:
             )
             conn_postgres.autocommit = True
             with conn_postgres.cursor() as cursor:
-                cursor.execute("SELECT 1 FROM pg_database WHERE datname = %s", (db_name,))
+                cursor.execute("SELECT 1 FROM pg_database WHERE datname = %s", (resolved_db_name,))
                 if not cursor.fetchone():
-                    logger.info(f"SharedPool : Database '{db_name}' not found. Creating dynamically...")
-                    cursor.execute(f"CREATE DATABASE {db_name}")
+                    logger.info(f"SharedPool : Database '{resolved_db_name}' not found. Creating dynamically...")
+                    cursor.execute(f'CREATE DATABASE "{resolved_db_name}"')
             conn_postgres.close()
         except Exception as e:
             logger.warning(f"SharedPool : Database check/creation skipped: {e}")
 
         # Initialize connection pool
         try:
-            _pool_instance = pgThreadedConnectionPool(
+            pool = pgThreadedConnectionPool(
                 minconn=1,
                 maxconn=10,
                 host=host,
                 port=port,
-                dbname=db_name,
+                dbname=resolved_db_name,
                 user=user,
                 password=password,
                 connect_timeout=5,
                 **ssl_kwargs,
             )
+            _pools_by_db[pool_key] = pool
+            _pool_instance = pool
             atexitRegister(close_pg_pool)
-            return _pool_instance
+            return pool
         except Exception as e:
             logger.error(f"SharedPool : Failed to initialize ThreadedConnectionPool: {e}")
             return None
@@ -192,16 +290,19 @@ def get_pg_pool(*, config: typeAny, logger: typeAny) -> typeOptional[typeAny]:
 
 
 def close_pg_pool() -> None:
-    """Closes all active connections in the pool on shutdown."""
+    """Closes all active connections across all pools on shutdown."""
     global _pool_instance
     with _pool_lock:
-        if _pool_instance:
+        pools = list(_pools_by_db.values())
+        if _pool_instance is not None and _pool_instance not in pools:
+            pools.append(_pool_instance)
+        _pools_by_db.clear()
+        _pool_instance = None
+        for pool in pools:
             try:
-                _pool_instance.closeall()
-            except Exception:
-                _pool_instance = None
-                return
-            _pool_instance = None
+                pool.closeall()
+            except Exception as close_err:
+                _ = close_err
 
 
 # -----------------------------------------------------------------------------------------------

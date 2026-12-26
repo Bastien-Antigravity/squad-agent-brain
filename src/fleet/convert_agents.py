@@ -54,6 +54,7 @@ description: The {role_name} persona from the Bastien-Antigravity squad.
    - Version: `config.get_version()` / `appConfig.GetVersion()` (never scan directories for `VERSION.txt`).
    - Networking: `config.get_listen_addr(cap)`, `config.get_grpc_listen_addr(cap)`, `config.get_rest_addr(cap)` (never hardcode `127.0.0.1` or ports).
    - Config: Read from `config.get_capability('<service>')` (never chain `os.getenv()` fallbacks in service code; `standalone.yaml` expands `${VAR:default}` at boot).
+   - Database Test Isolation: ALL DB tests, fixtures, and test/mock/sandbox schemas (`test_domain_brain`, `test_rag_engine`, `test_rag_kms_ext`, `clean-dest-brain`, `mock-vault`, `test_*`, `mock-*`, `*-sandbox-*`) MUST target `testdb` (`capabilities.timescale_db.test_db_name`), NEVER `obsidiandb` or `maindb`.
 3. **Zero Over-Defensive Bloat (`15-Safe-By-Design-Invariants.md`)**:
    - Never write `hasattr(self.config, ...)` or `isinstance(self.config.data, dict)` on pre-validated `AppConfig`.
    - Never use `asyncio.Lock` without an inner `await`, never wrap Go `atomic.*` in `sync.Mutex`, and never check `os.path.exists()` before `open()` (TOCTOU).

@@ -18,6 +18,9 @@ from .infra_rules import (
     audit_dockerfile_impl,
     audit_dockerenv_prohibited_impl,
     audit_github_workflow_impl,
+    audit_relative_source_path_safety_impl,
+    audit_tier0_pure_config_impl,
+    audit_tier1_distconf_dynamism_impl,
     audit_toolbox_bypass_impl,
     audit_unit_test_isolation_impl,
 )

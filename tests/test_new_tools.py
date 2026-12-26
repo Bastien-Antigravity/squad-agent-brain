@@ -210,6 +210,53 @@ class TestManifestWorkspaceCompliance(unittestTestCase):
         )
         self.assertEqual(self.auditor.audit_file(toolbox_cmake), [])
 
+    def test_testdb_isolation_rule_catches_unisolated_pg_tests_and_allows_testdb_or_mocks(self) -> None:
+        bad_test = self.test_dir / "bad_svc" / "tests" / "test_bad_pg.py"
+        bad_test.parent.mkdir(parents=True, exist_ok=True)
+        bad_test.write_text(
+            'from src.services.graph.postgres_db import PostgresGraphDB\n'
+            'def test_leaks():\n'
+            '    db = PostgresGraphDB(config=cfg, schema_name="test_domain_brain")\n',
+            encoding="utf-8",
+        )
+        bad_violations = self.auditor.audit_file(bad_test)
+        self.assertTrue(
+            any(v["rule"] == "TEST_DB_ISOLATION_VIOLATION" for v in bad_violations),
+            f"Expected TEST_DB_ISOLATION_VIOLATION, got {bad_violations}",
+        )
+
+        good_testdb = self.test_dir / "good_svc" / "tests" / "test_good_pg.py"
+        good_testdb.parent.mkdir(parents=True, exist_ok=True)
+        good_testdb.write_text(
+            'from src.core.config import get_test_db_name\n'
+            'from src.services.graph.postgres_db import PostgresGraphDB\n'
+            'def test_isolated():\n'
+            '    db_name = get_test_db_name(cfg)\n'
+            '    db = PostgresGraphDB(config=cfg, schema_name="test_domain_brain")\n',
+            encoding="utf-8",
+        )
+        good_violations = self.auditor.audit_file(good_testdb)
+        self.assertFalse(
+            any(v["rule"] == "TEST_DB_ISOLATION_VIOLATION" for v in good_violations),
+            f"Unexpected TEST_DB_ISOLATION_VIOLATION: {good_violations}",
+        )
+
+        good_mock = self.test_dir / "mock_svc" / "tests" / "test_mock_pg.py"
+        good_mock.parent.mkdir(parents=True, exist_ok=True)
+        good_mock.write_text(
+            'from unittest.mock import MagicMock\n'
+            'from src.services.graph.postgres_db import PostgresGraphDB\n'
+            'def test_mocked():\n'
+            '    mock_pool = MagicMock()\n'
+            '    db = PostgresGraphDB(config=cfg, schema_name="test_domain_brain")\n',
+            encoding="utf-8",
+        )
+        mock_violations = self.auditor.audit_file(good_mock)
+        self.assertFalse(
+            any(v["rule"] == "TEST_DB_ISOLATION_VIOLATION" for v in mock_violations),
+            f"Unexpected TEST_DB_ISOLATION_VIOLATION on mocked test: {mock_violations}",
+        )
+
 
 if __name__ == "__main__":
     unittestMain()

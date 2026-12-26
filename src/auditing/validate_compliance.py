@@ -73,6 +73,9 @@ try:
         audit_go_mod_impl,
         audit_python_imports_impl,
         audit_python_manifest_impl,
+        audit_relative_source_path_safety_impl,
+        audit_tier0_pure_config_impl,
+        audit_tier1_distconf_dynamism_impl,
         audit_toolbox_bypass_impl,
         audit_unit_test_isolation_impl,
         fix_go_mod_impl,
@@ -99,6 +102,9 @@ except ImportError:
         audit_go_mod_impl,
         audit_python_imports_impl,
         audit_python_manifest_impl,
+        audit_relative_source_path_safety_impl,
+        audit_tier0_pure_config_impl,
+        audit_tier1_distconf_dynamism_impl,
         audit_toolbox_bypass_impl,
         audit_unit_test_isolation_impl,
         fix_go_mod_impl,
@@ -751,6 +757,35 @@ class ComplianceAuditor:
         if ext in (".go", ".py", ".rs") and not is_test_file:
             violations.extend(
                 audit_toolbox_bypass_impl(
+                    file_path=file_path,
+                    ext=ext,
+                    content=content,
+                    lines=lines,
+                )
+            )
+
+        # 8h. Tier-0 Pure SocketConfig & Tier-1 Distributed-Config Dynamism Guards
+        if ext in (".go", ".py", ".rs", ".cpp", ".hpp", ".h", ".c") and not is_test_file:
+            violations.extend(
+                audit_tier0_pure_config_impl(
+                    file_path=file_path,
+                    ext=ext,
+                    content=content,
+                    lines=lines,
+                )
+            )
+        if ext == ".go" and not is_test_file:
+            violations.extend(
+                audit_tier1_distconf_dynamism_impl(
+                    file_path=file_path,
+                    ext=ext,
+                    content=content,
+                    lines=lines,
+                )
+            )
+        if ext == ".py" and not is_test_file:
+            violations.extend(
+                audit_relative_source_path_safety_impl(
                     file_path=file_path,
                     ext=ext,
                     content=content,

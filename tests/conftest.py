@@ -47,6 +47,7 @@ capabilities:
     ip: ${TS_IP:127.0.0.1}
     port: "${TS_PORT:5432}"
     dbname: "${TS_DBNAME:obsidiandb}"
+    test_db_name: "${TEST_DBNAME:testdb}"
     user: "${TS_USER:dbuser}"
     password: "${TS_PASSWORD:dbuser}"
   web_interface:

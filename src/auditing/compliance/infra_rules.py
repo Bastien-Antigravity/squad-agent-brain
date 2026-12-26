@@ -19,12 +19,19 @@ KEY PARAMETERS:
 """
 
 from ast import (
+    AnnAssign as astAnnAssign,
+    Assign as astAssign,
     AsyncFunctionDef as astAsyncFunctionDef,
+    Attribute as astAttribute,
+    Call as astCall,
     ClassDef as astClassDef,
     Constant as astConstant,
+    Dict as astDict,
     Expr as astExpr,
     FunctionDef as astFunctionDef,
     Module as astModule,
+    Name as astName,
+    Try as astTry,
     parse as astParse,
     walk as astWalk,
 )
@@ -349,8 +356,76 @@ def audit_unit_test_isolation_impl(
     content: str,
     lines: typeList[str],
 ) -> typeList[typeDict[str, typeAny]]:
-    """Audits Zone 1 unit tests outside sandbox-testing for single-repo CI self-containment."""
+    """Audits test files for single-repo CI self-containment and ecosystem testdb database isolation."""
     violations: typeList[typeDict[str, typeAny]] = []
+
+    # Ecosystem testdb Isolation Rule (applies across Zone 1 unit tests AND Zone 2 sandbox-testing)
+    if ext in (".py", ".go", ".rs", ".sql"):
+        uses_mock_pool = any(
+            tok in content
+            for tok in ("mock_pool", "fake_pool", "MagicMock", "unittestMagicMock", "Mock(")
+        )
+        targets_testdb = any(
+            tok in content
+            for tok in ("testdb", "test_db_name", "get_test_db_name", "resolve_test_db_name", "TEST_DBNAME")
+        )
+        has_live_pg_store = any(
+            tok in content
+            for tok in (
+                "PostgresParentStore(",
+                "PostgresLexicalStore(",
+                "PostgresAlignmentService(",
+                "PostgresCodebaseDB(",
+                "PostgresGraphDB(",
+                "PgVectorStore(",
+                "PostgresMemoryStore(",
+            )
+        )
+        test_schema_lit_re = reCompile(
+            r"""['"](?:test_[A-Za-z0-9_-]+|test-[A-Za-z0-9_-]+|mock-[A-Za-z0-9_-]+|mock_[A-Za-z0-9_-]+|clean-dest-[A-Za-z0-9_-]+)['"]"""
+        )
+        prod_dsn_re = reCompile(r"""postgres(?:ql)?://[^'"\s]+/(?:obsidiandb|maindb)\b""", reIgnoreCase)
+        has_create_schema = "CREATE SCHEMA" in content.upper()
+
+        if not uses_mock_pool and not targets_testdb:
+            if has_live_pg_store and test_schema_lit_re.search(content):
+                for idx, line in enumerate(lines, 1):
+                    stripped = line.strip()
+                    if stripped.startswith(("#", "//", "*")) or "safe:ignore" in line:
+                        continue
+                    prev_line = lines[idx - 2] if idx >= 2 else ""
+                    if "safe:ignore" in prev_line:
+                        continue
+                    if test_schema_lit_re.search(line):
+                        violations.append({
+                            "file": str(file_path),
+                            "line": idx,
+                            "rule": "TEST_DB_ISOLATION_VIOLATION",
+                            "message": (
+                                "Database test instantiates live PostgreSQL store with test/mock schema without targeting "
+                                "'testdb' (capabilities.timescale_db.test_db_name / get_test_db_name). "
+                                "All test schemas (test_domain_brain, test_rag_engine, test_rag_kms_ext, clean-dest-brain, "
+                                "mock-vault, test_*, mock-*) must execute exclusively inside 'testdb', never 'obsidiandb' or 'maindb'."
+                            ),
+                        })
+                        break
+            elif has_create_schema and prod_dsn_re.search(content):
+                for idx, line in enumerate(lines, 1):
+                    stripped = line.strip()
+                    if stripped.startswith(("#", "//", "*")) or "safe:ignore" in line:
+                        continue
+                    if prod_dsn_re.search(line):
+                        violations.append({
+                            "file": str(file_path),
+                            "line": idx,
+                            "rule": "TEST_DB_ISOLATION_VIOLATION",
+                            "message": (
+                                "Test executes CREATE SCHEMA against production database DSN (obsidiandb/maindb). "
+                                "Route all database test schemas strictly into 'testdb'."
+                            ),
+                        })
+                        break
+
     if "sandbox-testing" in file_path.parts:
         return violations
 
@@ -532,5 +607,331 @@ def audit_toolbox_bypass_impl(
                     "Register shutdown hooks via microservice-toolbox lifecycle.Manager."
                 ),
             })
+
+    return violations
+
+
+# -----------------------------------------------------------------------------------------------
+
+_TIER0_FORBIDDEN_ENV_RE = reCompile(
+    r"""(?:\bBASTIEN_TLS_[A-Z0-9_]+\b|\bSTRICT_LOGGER\b|(?:Getenv|getenv|osGetenv|env::var)\s*\(\s*["']CONTAINER["']\s*\)|/etc/bastien/tls)"""
+)
+
+
+def audit_tier0_pure_config_impl(
+    *,
+    file_path: pathPath,
+    ext: str,
+    content: str,
+    lines: typeList[str],
+) -> typeList[typeDict[str, typeAny]]:
+    """Enforces pure SocketConfig dynamism inside Tier-0 safe-socket (zero hidden TLS/logger/CONTAINER env fallbacks)."""
+    violations: typeList[typeDict[str, typeAny]] = []
+    if "safe-socket" not in file_path.parts:
+        return violations
+    if ext not in (".go", ".py", ".rs", ".cpp", ".hpp", ".h", ".c"):
+        return violations
+
+    fn = file_path.name
+    if fn.endswith(("_test.go", "_test.py")) or fn.startswith("test_") or "tests" in file_path.parts:
+        return violations
+
+    doc_lines = _python_docstring_lines(content, file_path) if ext == ".py" else set()
+    in_block_comment = False
+    in_rust_cfg_test = False
+
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if ext == ".rs" and stripped.startswith("#[cfg(test)]"):
+            in_rust_cfg_test = True
+        if in_rust_cfg_test:
+            continue
+
+        prev_line = lines[idx - 2] if idx >= 2 else ""
+        if "safe:ignore" in line or "safe:ignore" in prev_line:
+            continue
+
+        if ext == ".py":
+            if idx in doc_lines or not stripped or stripped.startswith("#"):
+                continue
+            code_part = reSplit(r"(?:^|\s)#", line, maxsplit=1)[0]
+        else:
+            work = line
+            if in_block_comment:
+                if "*/" in work:
+                    work = work.split("*/", 1)[1]
+                    in_block_comment = False
+                else:
+                    continue
+            work = reSub(r"/\*.*?\*/", "", work)
+            if "/*" in work:
+                work = work.split("/*", 1)[0]
+                in_block_comment = True
+            code_part = reSub(r"(?<!:)//.*$", "", work)
+
+        if not code_part.strip():
+            continue
+
+        m = reSearch(_TIER0_FORBIDDEN_ENV_RE, code_part)
+        if m:
+            violations.append({
+                "file": str(file_path),
+                "line": idx,
+                "rule": "SAFE_SOCKET_ENV_LEAK",
+                "message": (
+                    f"Prohibited out-of-AppConfig env/path fallback ({m.group(0)}) inside Tier-0 safe-socket. "
+                    "Pass TLS paths, TLSMode, Logger, and IsDocker explicitly via SocketConfig / SafeSocket_CreateWithTLS."
+                ),
+            })
+
+    return violations
+
+
+# -----------------------------------------------------------------------------------------------
+
+_DISTCONF_STRICT_LOGGER_RE = reCompile(r"""["']STRICT_LOGGER["']""")
+_DISTCONF_ENV_CALL_RE = reCompile(r"""\bos\.(?:Getenv|LookupEnv)\s*\(\s*["']([^"']+)["']\s*\)""")
+_DISTCONF_FALLBACK_LITERAL_RE = reCompile(r"""["'](?:127\.0\.0\.1|/etc/bastien[^"']*)["']""")
+_DISTCONF_CLOUD_ALLOWED_ENVS = frozenset({"DOCKER_ENV", "CONFIG_PATH", "NAME", "CHECK_TEST_IPS"})
+_DISTCONF_PURE_SUBDIRS = frozenset({"core", "facade", "factory", "network", "strategies"})
+
+
+def audit_tier1_distconf_dynamism_impl(
+    *,
+    file_path: pathPath,
+    ext: str,
+    content: str,
+    lines: typeList[str],
+) -> typeList[typeDict[str, typeAny]]:
+    """Enforces pure dynamism inside Tier-1 distributed-config (zero STRICT_LOGGER, zero env/IP fallbacks in non-loader packages)."""
+    violations: typeList[typeDict[str, typeAny]] = []
+    if "distributed-config" not in file_path.parts or ext != ".go":
+        return violations
+
+    fn = file_path.name
+    if fn.endswith("_test.go"):
+        return violations
+
+    parts = file_path.parts
+    dc_idx = parts.index("distributed-config")
+    rel_parts = parts[dc_idx + 1 :]
+    in_pure_pkg = len(rel_parts) >= 2 and rel_parts[0] == "src" and rel_parts[1] in _DISTCONF_PURE_SUBDIRS
+    is_cloud_strategy = len(rel_parts) >= 3 and rel_parts[0] == "src" and rel_parts[1] == "strategies" and rel_parts[2] == "cloud.go"
+
+    in_block_comment = False
+    for idx, line in enumerate(lines, 1):
+        prev_line = lines[idx - 2] if idx >= 2 else ""
+        if "safe:ignore" in line or "safe:ignore" in prev_line:
+            continue
+
+        work = line
+        if in_block_comment:
+            if "*/" in work:
+                work = work.split("*/", 1)[1]
+                in_block_comment = False
+            else:
+                continue
+        work = reSub(r"/\*.*?\*/", "", work)
+        if "/*" in work:
+            work = work.split("/*", 1)[0]
+            in_block_comment = True
+        code_part = reSub(r"(?<!:)//.*$", "", work)
+        if not code_part.strip():
+            continue
+
+        if reSearch(_DISTCONF_STRICT_LOGGER_RE, code_part):
+            violations.append({
+                "file": str(file_path),
+                "line": idx,
+                "rule": "DISTCONF_ENV_OR_FALLBACK_LEAK",
+                "message": "Prohibited STRICT_LOGGER environment override inside distributed-config.",
+            })
+            continue
+
+        if not in_pure_pkg:
+            continue
+
+        env_match = reSearch(_DISTCONF_ENV_CALL_RE, code_part)
+        if env_match:
+            env_name = env_match.group(1)
+            if not (is_cloud_strategy and env_name in _DISTCONF_CLOUD_ALLOWED_ENVS):
+                violations.append({
+                    "file": str(file_path),
+                    "line": idx,
+                    "rule": "DISTCONF_ENV_OR_FALLBACK_LEAK",
+                    "message": (
+                        f"Prohibited os.Getenv/LookupEnv({env_name!r}) inside distributed-config/src/{rel_parts[1]}. "
+                        "Keep environment bootstrap strictly in src/loader or src/secret."
+                    ),
+                })
+
+        lit_match = reSearch(_DISTCONF_FALLBACK_LITERAL_RE, code_part)
+        if lit_match:
+            violations.append({
+                "file": str(file_path),
+                "line": idx,
+                "rule": "DISTCONF_ENV_OR_FALLBACK_LEAK",
+                "message": (
+                    f"Prohibited hardcoded IP/path fallback ({lit_match.group(0)}) inside distributed-config/src/{rel_parts[1]}. "
+                    "Consume validated CommonConfig / Capabilities verbatim."
+                ),
+            })
+
+    return violations
+
+
+# -----------------------------------------------------------------------------------------------
+
+_ABS_PATH_VAR_PREFIXES = ("abs_", "full_", "resolved", "file_path", "target_file", "target_path")
+_ABS_PATH_EXACT_NAMES = frozenset({"path", "p", "f", "abs_path", "full_path", "resolved"})
+
+
+def _is_abs_path_name(name: str) -> bool:
+    """Returns True when an identifier represents an absolute or unvalidated filesystem path."""
+    lower = name.lower()
+    return lower in _ABS_PATH_EXACT_NAMES or lower.startswith(_ABS_PATH_VAR_PREFIXES)
+
+
+def _expr_looks_like_unvalidated_abs_path(expr: typeAny) -> bool:
+    """Detects AST expressions that carry raw/absolute filesystem paths into relative path fields."""
+    if isinstance(expr, astName):
+        return _is_abs_path_name(expr.id)
+    if isinstance(expr, astCall):
+        if isinstance(expr.func, astName) and expr.func.id in ("str", "abspath", "realpath", "osPathAbspath", "osPathRealpath"):
+            if expr.func.id != "str":
+                return True
+            return bool(expr.args) and _expr_looks_like_unvalidated_abs_path(expr.args[0])
+        if isinstance(expr.func, astAttribute):
+            if expr.func.attr in ("resolve", "abspath", "realpath"):
+                return True
+            if expr.func.attr in ("strip", "lstrip", "replace", "as_posix"):
+                return _expr_looks_like_unvalidated_abs_path(expr.func.value)
+    return False
+
+
+def _expr_looks_like_chunk_abs_source_path(expr: typeAny) -> bool:
+    """Detects explicit absolute paths, URLs, or .resolve()/abspath() calls assigned to ChunkMetadata.source_path."""
+    if isinstance(expr, astConstant) and isinstance(expr.value, str):
+        val = expr.value.strip()
+        is_drive = len(val) >= 2 and val[0].isalpha() and val[1] == ":"
+        norm_parts = val.replace("\\", "/").split("/")
+        return (
+            val.startswith("/")
+            or val.startswith("\\")
+            or is_drive
+            or "://" in val
+            or ".." in norm_parts
+        )
+    if isinstance(expr, astName):
+        lower = expr.id.lower()
+        return lower.startswith(("abs_", "full_"))
+    if isinstance(expr, astCall):
+        if isinstance(expr.func, astName) and expr.func.id in ("abspath", "realpath", "osPathAbspath", "osPathRealpath"):
+            return True
+        if isinstance(expr.func, astName) and expr.func.id == "str" and expr.args:
+            return _expr_looks_like_chunk_abs_source_path(expr.args[0])
+        if isinstance(expr.func, astAttribute) and expr.func.attr in ("resolve", "abspath", "realpath"):
+            return True
+    return False
+
+
+def _line_has_safe_ignore(*, lines: typeList[str], line_num: int) -> bool:
+    """Checks whether line_num or the immediately preceding line carries a 'safe:ignore' annotation."""
+    cur = lines[line_num - 1] if 1 <= line_num <= len(lines) else ""
+    prev = lines[line_num - 2] if 2 <= line_num <= len(lines) else ""
+    return "safe:ignore" in cur or "safe:ignore" in prev
+
+
+def audit_relative_source_path_safety_impl(
+    *,
+    file_path: pathPath,
+    ext: str,
+    content: str,
+    lines: typeList[str],
+) -> typeList[typeDict[str, typeAny]]:
+    """Blocks silent relative_to() fallbacks to absolute paths and absolute ChunkMetadata.source_path leaks."""
+    violations: typeList[typeDict[str, typeAny]] = []
+    if ext != ".py":
+        return violations
+
+    try:
+        tree = astParse(content)
+    except SyntaxError:
+        return violations
+
+    for node in astWalk(tree):
+        if isinstance(node, astTry):
+            has_relative_to = any(
+                isinstance(sub, astCall)
+                and isinstance(sub.func, astAttribute)
+                and sub.func.attr == "relative_to"
+                for stmt in node.body
+                for sub in astWalk(stmt)
+            )
+            if has_relative_to:
+                for handler in node.handlers:
+                    for h_stmt in handler.body:
+                        if isinstance(h_stmt, astTry):
+                            continue
+                        targets: typeList[typeAny] = []
+                        value_expr = None
+                        if isinstance(h_stmt, astAssign):
+                            targets = list(h_stmt.targets)
+                            value_expr = h_stmt.value
+                        elif isinstance(h_stmt, astAnnAssign):
+                            targets = [h_stmt.target]
+                            value_expr = h_stmt.value
+                        if value_expr is None:
+                            continue
+                        for tgt in targets:
+                            if isinstance(tgt, astName):
+                                t_low = tgt.id.lower()
+                                if (t_low.startswith("rel") or t_low == "source_path") and _expr_looks_like_unvalidated_abs_path(value_expr):
+                                    ln = getattr(h_stmt, "lineno", 1)
+                                    if not _line_has_safe_ignore(lines=lines, line_num=ln):
+                                        violations.append({
+                                            "file": str(file_path),
+                                            "line": ln,
+                                            "rule": "SILENT_ABSOLUTE_PATH_FALLBACK",
+                                            "message": (
+                                                f"Silent fallback assigns unvalidated/absolute path to '{tgt.id}' after relative_to() ValueError. "
+                                                "Use case-canonical inode-verified relative resolution (resolve_relative_to_root) and reject or skip paths outside workspace root."
+                                            ),
+                                        })
+
+        if isinstance(node, astCall):
+            callee = node.func.id if isinstance(node.func, astName) else (
+                node.func.attr if isinstance(node.func, astAttribute) else ""
+            )
+            if callee in ("ChunkMetadata", "MChunkMetadata"):
+                for kw in node.keywords:
+                    if kw.arg == "source_path" and _expr_looks_like_chunk_abs_source_path(kw.value):
+                        ln = getattr(kw, "lineno", getattr(node, "lineno", 1))
+                        if not _line_has_safe_ignore(lines=lines, line_num=ln):
+                            violations.append({
+                                "file": str(file_path),
+                                "line": ln,
+                                "rule": "ABSOLUTE_CHUNK_SOURCE_PATH",
+                                "message": (
+                                    f"{callee}(source_path=...) receives an absolute path, URL, or unrelative resolved path. "
+                                    "ChunkMetadata.source_path MUST be strictly workspace-relative."
+                                ),
+                            })
+
+        if isinstance(node, astDict):
+            for k_node, v_node in zip(node.keys, node.values):
+                if isinstance(k_node, astConstant) and k_node.value == "source_path":
+                    if _expr_looks_like_chunk_abs_source_path(v_node):
+                        ln = getattr(k_node, "lineno", getattr(node, "lineno", 1))
+                        if not _line_has_safe_ignore(lines=lines, line_num=ln):
+                            violations.append({
+                                "file": str(file_path),
+                                "line": ln,
+                                "rule": "ABSOLUTE_CHUNK_SOURCE_PATH",
+                                "message": (
+                                    "Metadata dict key 'source_path' receives an absolute path, URL, or unrelative resolved path. "
+                                    "Always normalize via workspace-relative resolution."
+                                ),
+                            })
 
     return violations

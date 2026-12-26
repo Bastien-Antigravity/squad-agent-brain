@@ -65,6 +65,8 @@ def _build_full_capabilities_yaml(
     sa_port: int,
     sa_grpc_port: int,
     active_host: str,
+    *,
+    sandbox: bool = False,
 ) -> str:
     """
     Constructs a complete, self-contained standalone.yaml from active AppConfig capabilities
@@ -109,7 +111,8 @@ def _build_full_capabilities_yaml(
         "timescale_db": {
             "ip": f"${{TS_IP:{active_host}}}",
             "port": 5432,
-            "db_name": "${TS_DBNAME:obsidiandb}",
+            "db_name": "${TEST_DBNAME:testdb}" if sandbox else "${TS_DBNAME:obsidiandb}",
+            "test_db_name": "${TEST_DBNAME:testdb}",
             "user": "${TS_USER:dbuser}",
             "password": "${TS_PASSWORD:dbuser}",
             "ssl_cert": "false",
@@ -132,7 +135,7 @@ def _build_full_capabilities_yaml(
             "ip": f"${{WD_IP:{active_host}}}",
             "port": 9090,
             "rest_port": 9095,
-            "db_name": "${RAG_DBNAME:obsidiandb}",
+            "db_name": "${TEST_DBNAME:testdb}" if sandbox else "${RAG_DBNAME:obsidiandb}",
             "brain_id": f"${{TARGET_BRAIN_ID:{target_name}}}",
         },
         "rag_engine": {
@@ -141,6 +144,7 @@ def _build_full_capabilities_yaml(
             "grpc_ip": f"${{RG_GRPC_IP:{active_host}}}",
             "grpc_port": 8091,
             "rest_port": 8093,
+            "db_name": "${TEST_DBNAME:testdb}" if sandbox else "${RAG_DBNAME:obsidiandb}",
             "dashboard": {"ip": f"${{DASHBOARD_IP:{active_host}}}", "port": 8082},
         },
         "squad_agent": {
@@ -167,6 +171,11 @@ def _build_full_capabilities_yaml(
     }
     if "watchdog_agent" in caps_src:
         caps_src["watchdog_agent"]["brain_id"] = f"${{TARGET_BRAIN_ID:{target_name}}}"
+    caps_src["timescale_db"].setdefault("test_db_name", "${TEST_DBNAME:testdb}")
+    if sandbox:
+        caps_src["timescale_db"]["db_name"] = "${TEST_DBNAME:testdb}"
+        caps_src["rag_engine"]["db_name"] = "${TEST_DBNAME:testdb}"
+        caps_src["watchdog_agent"]["db_name"] = "${TEST_DBNAME:testdb}"
 
     payload = {
         "common": {
@@ -191,6 +200,7 @@ def generate_sandbox_standalone_yaml(
     sa_grpc_port: int,
     fleet_mode: str = "auto",
     inventory_rel: str = "05-Fleet-Operation/00-Repo-Control/inventory.json",
+    sandbox: bool = False,
 ) -> str:
     """
     Generates an isolated, self-contained standalone.yaml for a sandbox satellite brain
@@ -227,7 +237,7 @@ def generate_sandbox_standalone_yaml(
             raw_text = text
 
     if not raw_text or "config_server:" not in raw_text or "log_server:" not in raw_text:
-        return _build_full_capabilities_yaml(target_name, sa_port, sa_grpc_port, active_host)
+        return _build_full_capabilities_yaml(target_name, sa_port, sa_grpc_port, active_host, sandbox=sandbox)
 
     isolated_text = (
         raw_text
@@ -261,6 +271,16 @@ def generate_sandbox_standalone_yaml(
     if active_host != "127.0.0.1":
         isolated_text = isolated_text.replace(":-127.0.0.1}", f":-{active_host}}}")
         isolated_text = isolated_text.replace(":127.0.0.1}", f":{active_host}}}")
+    if sandbox:
+        isolated_text = (
+            isolated_text
+            .replace("db_name: ${RAG_DBNAME:obsidiandb}", "db_name: ${TEST_DBNAME:testdb}")
+            .replace("db_name: ${RAG_DBNAME:-obsidiandb}", "db_name: ${TEST_DBNAME:testdb}")
+            .replace("db_name: ${TS_DBNAME:maindb}", "db_name: ${TEST_DBNAME:testdb}")
+            .replace("db_name: ${TS_DBNAME:-maindb}", "db_name: ${TEST_DBNAME:testdb}")
+            .replace("db_name: ${TS_DBNAME:obsidiandb}", "db_name: ${TEST_DBNAME:testdb}")
+            .replace("db_name: ${TS_DBNAME:-obsidiandb}", "db_name: ${TEST_DBNAME:testdb}")
+        )
     return isolated_text
 
 

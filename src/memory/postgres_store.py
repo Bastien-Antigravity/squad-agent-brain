@@ -22,6 +22,7 @@ from typing import Any as typingAny, Dict as typingDict, List as typingList, Opt
 
 from microservice_toolbox.logger import ensure_safe_logger as toolboxSafeLogger
 from src.interfaces import MemoryStore
+from src.lib.pg_pool import assert_schema_allowed_in_database
 
 # -----------------------------------------------------------------------------------------------
 
@@ -53,6 +54,18 @@ class PostgresMemoryStore(MemoryStore):
 
     def _init_db(self) -> None:
         """Declares and builds the conversation_turns table if not already present."""
+        pool_kwargs = getattr(self.pool, "_kwargs", None)
+        target_db = pool_kwargs.get("dbname") if isinstance(pool_kwargs, dict) else None
+        if not target_db:
+            raw_data = getattr(self.config, "data", None)
+            caps = raw_data.get("capabilities", {}) if isinstance(raw_data, dict) else {}
+            if isinstance(caps, dict):
+                target_db = (
+                    (caps.get("squad_agent") or {}).get("db_name")
+                    or (caps.get("rag_engine") or {}).get("db_name")
+                    or (caps.get("timescale_db") or {}).get("db_name")
+                )
+        assert_schema_allowed_in_database(schema_name=self.schema, db_name=target_db)
         conn = self.pool.getconn()
         try:
             with conn.cursor() as cursor:
