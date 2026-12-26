@@ -19,7 +19,7 @@ httpcore==1.0.9
 httpx==0.28.1
 idna==3.18
 Markdown==3.10.2
-microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git@a6b792e775510d67cd5c232f32e35160ab7f6d0c#subdirectory=python
+microservice-toolbox @ git+https://github.com/Bastien-Antigravity/microservice-toolbox.git@fc93eced85e60a240db4e6ffdeb5041e0422afad#subdirectory=python
 msgpack==1.2.1
 nats-py==2.15.0
 pillow==11.3.0

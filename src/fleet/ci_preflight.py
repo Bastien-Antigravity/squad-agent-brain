@@ -532,6 +532,15 @@ def _build_clean_preflight_env(
         "CONFIG_PATH",
         "SHARED_CONFIG_PATH",
         "DYLD_LIBRARY_PATH",
+        "HOST_IP",
+        "DOCKER_ENV",
+        "BASTIEN_TLS_DIR",
+        "BASTIEN_TLS_CA",
+        "BASTIEN_TLS_CERT",
+        "BASTIEN_TLS_KEY",
+        "BASTIEN_TLS_MODE",
+        "EXTRA_WORKSPACES_HOST",
+        "EXTRA_WORKSPACES_DIR",
     ):
         base_env.pop(leaked_key, None)
     base_env["PATH"] = resolve_host_toolchain_path(base_env.get("PATH", ""))

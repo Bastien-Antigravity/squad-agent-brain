@@ -99,7 +99,8 @@ _OFFLINE_CLI_COMMANDS = frozenset({
     "format_compliance",
 })
 
-# Determine app_name matching the command name argument
+# Determine app_name matching the command name argument on native hosts, or canonical
+# service slug in Docker daemon containers for safe-socket auto-hello mTLS cert matching.
 _app_name = "squad_agent"
 _cmd_slug = ""
 if len(sys.argv) >= 2:
@@ -108,6 +109,8 @@ if len(sys.argv) >= 2:
     if cmd_arg != "main.py" and not cmd_arg.startswith("_"):
         _cmd_slug = cmd_arg
         _app_name = f"squad_agent_{cmd_arg}"
+if osEnviron.get("DOCKER_ENV") == "true" and _cmd_slug not in _OFFLINE_CLI_COMMANDS:
+    _app_name = "squad-agent"
 
 if not _profile:
     _env_profile = osEnviron.get("CONFIG_PROFILE", "").strip()

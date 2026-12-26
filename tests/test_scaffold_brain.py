@@ -18,6 +18,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch as mock_patch
 from pathlib import Path
 import yaml
 
@@ -34,8 +35,16 @@ class TestScaffoldBrain(unittest.TestCase):
     def setUp(self):
         self.test_dir = Path(tempfile.mkdtemp(prefix="test_brain_scaffold_"))
         self.vault_root, _ = resolve_vault_and_workspace(__file__)
+        self._prev_host_ip = os.environ.pop("HOST_IP", None)
+        self._rag_reg_patcher = mock_patch("src.lifecycle.scaffold_new_brain._register_workspace_with_rag")
+        self._rag_reg_patcher.start()
+        self.addCleanup(self._rag_reg_patcher.stop)
 
     def tearDown(self):
+        if self._prev_host_ip is not None:
+            os.environ["HOST_IP"] = self._prev_host_ip
+        else:
+            os.environ.pop("HOST_IP", None)
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_create_file_dry_run(self):
@@ -228,11 +237,13 @@ class TestScaffoldBrain(unittest.TestCase):
         self.assertEqual(inv_data["repositories"][0]["name"], target_name)
 
         # 3. Safety guard must refuse to destroy 'obsidian-brain' or primary vault_root
-        self.assertFalse(destroy_sandbox_brain("obsidian-brain", self.vault_root, self.vault_root, dry_run=False))
-        self.assertTrue(self.vault_root.is_dir(), "Primary vault_root must remain untouched")
+        with mock_patch("src.lifecycle.scaffold_new_brain.urllibUrlopen", side_effect=OSError("offline")), \
+             mock_patch("src.lifecycle.scaffold_new_brain.get_pg_pool", return_value=None):
+            self.assertFalse(destroy_sandbox_brain("obsidian-brain", self.vault_root, self.vault_root, dry_run=False))
+            self.assertTrue(self.vault_root.is_dir(), "Primary vault_root must remain untouched")
 
-        # 4. Teardown must cleanly remove the sandbox brain directory
-        self.assertTrue(destroy_sandbox_brain(target_name, target_path, self.vault_root, dry_run=False))
+            # 4. Teardown must cleanly remove the sandbox brain directory
+            self.assertTrue(destroy_sandbox_brain(target_name, target_path, self.vault_root, dry_run=False))
         self.assertFalse(target_path.exists(), "Sandbox directory must be deleted after destroy_sandbox_brain")
 
     def test_dynamic_ecosystem_port_allocation(self):
@@ -457,6 +468,7 @@ class TestScaffoldBrain(unittest.TestCase):
         """Verifies _register_workspace_with_rag posts workspace payload and never fails when offline."""
         import json
         from unittest.mock import MagicMock, patch
+        self._rag_reg_patcher.stop()
         from src.lifecycle.scaffold_new_brain import _register_workspace_with_rag
 
         captured = []
