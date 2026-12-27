@@ -302,21 +302,34 @@ def _prune_obsolete_workflow_runs_for_repo(
 
     keep_ids: set = set()
     kept_latest_ci = False
+    kept_latest_ghcr = False
     for run in all_runs:
         rid = run.get("id")
         status = str(run.get("status") or "").lower()
         if status in ("queued", "in_progress", "waiting", "pending"):
             keep_ids.add(rid)
             continue
-        if (
-            not kept_latest_ci
-            and str(run.get("name") or "") == "Fleet CI"
-            and str(run.get("head_branch") or "") == head_branch
+        event = str(run.get("event") or "").lower()
+        same_head = (
+            str(run.get("head_branch") or "") == head_branch
             and str(run.get("head_sha") or "") == head_sha
             and str(run.get("conclusion") or "").lower() == "success"
+        )
+        if (
+            not kept_latest_ci
+            and same_head
+            and str(run.get("name") or "") == "Fleet CI"
+            and event in ("push", "workflow_dispatch")
         ):
             keep_ids.add(rid)
             kept_latest_ci = True
+        elif (
+            not kept_latest_ghcr
+            and same_head
+            and event == "workflow_run"
+        ):
+            keep_ids.add(rid)
+            kept_latest_ghcr = True
 
     deleted = 0
     for run in all_runs:
@@ -457,7 +470,10 @@ def _reinit_base_branch_for_repo(
         if st_patch not in (200, 201):
             return False, f"failed to reset remote {base_branch}: HTTP {st_patch} {patch_body}"
 
-        commander._run_command(["git", "fetch", "origin", base_branch], repo_path_str)
+        commander._run_command(
+            ["git", "fetch", "origin", f"+refs/heads/{base_branch}:refs/remotes/origin/{base_branch}"],
+            repo_path_str,
+        )
         cur_branch, _ = commander._run_command(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo_path_str)
         if cur_branch != base_branch:
             commander._run_command(["git", "branch", "-f", base_branch, target_sha], repo_path_str)

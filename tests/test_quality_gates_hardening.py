@@ -647,8 +647,10 @@ def test_fleet_commander_pr_clean_github_reinit_base_and_fleet_guard(tmp_path: p
         if method == "GET" and "/actions/runs?" in url:
             return 200, {
                 "workflow_runs": [
-                    {"id": 301, "name": "Fleet CI", "head_branch": "develop", "head_sha": "head999", "status": "completed", "conclusion": "success"},
-                    {"id": 302, "name": "Fleet CI", "head_branch": "dependabot/go/x", "head_sha": "old111", "status": "completed", "conclusion": "failure"},
+                    {"id": 300, "name": "Fleet CI", "event": "pull_request", "head_branch": "develop", "head_sha": "head999", "status": "completed", "conclusion": "success"},
+                    {"id": 301, "name": "Fleet CI", "event": "push", "head_branch": "develop", "head_sha": "head999", "status": "completed", "conclusion": "success"},
+                    {"id": 303, "name": "Build & Publish Docker Image to GHCR", "event": "workflow_run", "head_branch": "develop", "head_sha": "head999", "status": "completed", "conclusion": "success"},
+                    {"id": 302, "name": "Fleet CI", "event": "push", "head_branch": "dependabot/go/x", "head_sha": "old111", "status": "completed", "conclusion": "failure"},
                 ]
             }
         if method == "GET" and "/branches/main/protection" in url:
@@ -713,9 +715,11 @@ def test_fleet_commander_pr_clean_github_reinit_base_and_fleet_guard(tmp_path: p
     # Stale PR cache 201 deleted, develop cache 202 preserved
     assert any(m == "DELETE" and u.endswith("/actions/caches/201") for m, u, _ in api_calls)
     assert not any("/actions/caches/202" in u for _, u, _ in api_calls)
-    # Obsolete run 302 deleted, latest green Fleet CI run 301 preserved
+    # Obsolete runs (pull_request 300, dependabot 302) deleted; push Fleet CI 301 & workflow_run GHCR 303 preserved
+    assert any(m == "DELETE" and u.endswith("/actions/runs/300") for m, u, _ in api_calls)
     assert any(m == "DELETE" and u.endswith("/actions/runs/302") for m, u, _ in api_calls)
     assert not any("/actions/runs/301" in u for _, u, _ in api_calls)
+    assert not any("/actions/runs/303" in u for _, u, _ in api_calls)
     # Old PR #26 closed, protection lifted -> ref force-updated to root000 -> protection restored -> fresh PR #27 opened
     assert any(m == "PATCH" and u.endswith("/pulls/26") and p == {"state": "closed"} for m, u, p in api_calls)
     assert any(m == "DELETE" and u.endswith("/branches/main/protection") for m, u, _ in api_calls)
