@@ -56,6 +56,35 @@ _SKIP_DIR_NAMES = frozenset({
 
 _DEFAULT_TIMEOUT_SEC = 300
 
+_REPO_HERMETIC_SANDBOX_SCENARIOS: typeDict[str, typeTuple[str, str]] = {
+    "safe-socket": ("go", "^(TestAutoHello|TestSafeSocket)"),
+    "distributed-config": (
+        "go",
+        "^(TestDistributedConfig|TestEcosystemConnectionAndSupervisionStrategies|TestScenario_DynamicPortShiftingAndZeroHardcodedFallbacks)",
+    ),
+    "config-server": (
+        "go",
+        "^(TestDistributedConfigProtocolCompatibility|TestEcosystemConnectionAndSupervisionStrategies)",
+    ),
+    "flexible-logger": ("go", "^(TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn)"),
+    "universal-logger": ("go", "^(TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn)"),
+    "microservice-toolbox": (
+        "go",
+        "^(TestScenario_PolyglotToolingParity|TestCrossRepoOpenMFELifecycleParity|TestSafeSocketRCHardening|TestDistributedConfigLoggerDropIn|TestEcosystemConnectionAndSupervisionStrategies)",
+    ),
+    "notif-server": ("go", "^(TestCrossRepoOpenMFELifecycleParity|TestPhase1Hardening)"),
+    "tele-remote": ("go", "^(TestCrossRepoOpenMFELifecycleParity)"),
+    "watchdog-agent": ("go", "^(TestEcosystemConnectionAndSupervisionStrategies|TestCrossRepoOpenMFELifecycleParity)"),
+    "sandbox-testing": (
+        "go",
+        "^(TestScenario_PolyglotToolingParity|TestScenario_DynamicPortShiftingAndZeroHardcodedFallbacks|TestCrossRepoOpenMFELifecycleParity|TestPhase5HybridSecurity$|TestPhase1Hardening|TestDistributedConfigProtocolCompatibility|TestSafeSocketRCHardening|TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn)",
+    ),
+    "web-interface": (
+        "private-go",
+        "^(TestPhase5WebInterfaceSecurity|TestVolatileSecretCipherParity|TestPhase1WebInterfaceReverseProxyHardening)",
+    ),
+}
+
 
 # -----------------------------------------------------------------------------------------------
 
@@ -568,6 +597,90 @@ def _build_clean_preflight_env(
 # -----------------------------------------------------------------------------------------------
 
 
+def _resolve_workspace_root_for_sandbox(
+    *,
+    repo_path: pathlibPath,
+    workspace_root: typeOptional[pathlibPath],
+) -> typeOptional[pathlibPath]:
+    """Resolves the multi-repo workspace root containing go.work without leaking outside temp sandboxes."""
+    candidates: typeList[pathlibPath] = []
+    if workspace_root is not None:
+        candidates.append(pathlibPath(workspace_root).resolve())
+    candidates.append(repo_path.resolve().parent)
+
+    for cand in candidates:
+        if (cand / "go.work").is_file() and (cand / "sandbox-testing").is_dir():
+            return cand
+    return None
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def _run_workspace_sandbox_preflight(
+    *,
+    repo_path: pathlibPath,
+    repo_name: str,
+    workspace_root: typeOptional[pathlibPath],
+    base_env: typeDict[str, str],
+    step_cb: typeOptional[typeCallable[[str, str], None]],
+) -> typeTuple[int, typeList[typeDict[str, typeAny]]]:
+    """Runs targeted hermetic Zone-2 sandbox-testing Go scenarios locally via workspace go.work before push."""
+    spec = _REPO_HERMETIC_SANDBOX_SCENARIOS.get(repo_name)
+    if spec is None:
+        return 0, []
+
+    ws_root = _resolve_workspace_root_for_sandbox(repo_path=repo_path, workspace_root=workspace_root)
+    if ws_root is None:
+        return 0, []
+
+    subdir, test_regex = spec
+    scen_dir = ws_root / "sandbox-testing" / "02-Scenarios" / subdir
+    if not (scen_dir / "go.mod").is_file():
+        return 0, []
+
+    sb_env = dict(base_env)
+    sb_env.pop("GOWORK", None)
+    sb_env["GOTOOLCHAIN"] = "local"
+    sb_env.setdefault("GOPRIVATE", "github.com/Bastien-Antigravity/*")
+
+    ffi_dirs: typeList[str] = []
+    for ffi_repo in ("safe-socket", "distributed-config", "universal-logger"):
+        ffi_root = ws_root / ffi_repo
+        if ffi_root.is_dir():
+            ffi_dirs.extend(_discover_local_ffi_dirs(repo_path=ffi_root))
+    if ffi_dirs:
+        prefix = osPathsep.join(sorted(set(ffi_dirs)))
+        existing_ld = sb_env.get("LD_LIBRARY_PATH", "")
+        sb_env["LD_LIBRARY_PATH"] = f"{prefix}{osPathsep}{existing_ld}" if existing_ld else prefix
+        existing_dyld = sb_env.get("DYLD_FALLBACK_LIBRARY_PATH", "")
+        sb_env["DYLD_FALLBACK_LIBRARY_PATH"] = (
+            f"{prefix}{osPathsep}{existing_dyld}"
+            if existing_dyld
+            else f"{prefix}{osPathsep}/usr/local/lib{osPathsep}/usr/lib"
+        )
+
+    if step_cb:
+        step_cb(repo_name, f"Pre-push Zone-2 sandbox scenarios ({subdir})")
+
+    rc, out, err = _run_preflight_cmd(
+        cmd=["go", "test", "-count=1", "-run", test_regex, "."],
+        cwd=scen_dir,
+        env=sb_env,
+    )
+    if rc != 0:
+        return 1, [{
+            "rule": "PREFLIGHT_SANDBOX_SCENARIO_FAILED",
+            "file": str(scen_dir / "go.mod"),
+            "line": 1,
+            "message": f"Zone-2 sandbox-testing ({subdir} -run {test_regex}) failed: {_tail_output(stdout=out, stderr=err)}",
+        }]
+    return 1, []
+
+
+# -----------------------------------------------------------------------------------------------
+
+
 def run_repo_ci_preflight(
     *,
     repo_path: pathlibPath,
@@ -634,6 +747,17 @@ def run_repo_ci_preflight(
     )
     total_suites += cpp_suites
     all_errors.extend(cpp_errs)
+
+    if len(all_errors) == 0:
+        sb_suites, sb_errs = _run_workspace_sandbox_preflight(
+            repo_path=resolved_repo,
+            repo_name=r_name,
+            workspace_root=workspace_root,
+            base_env=base_env,
+            step_cb=step_cb,
+        )
+        total_suites += sb_suites
+        all_errors.extend(sb_errs)
 
     return {
         "passed": len(all_errors) == 0,

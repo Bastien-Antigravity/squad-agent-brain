@@ -218,6 +218,47 @@ class TestCIPreflightAndDependabot(unittestTestCase):
             self.assertIn(str(lib_dir.resolve()), env.get("LD_LIBRARY_PATH", ""))
             self.assertIn(str(lib_dir.resolve()), env.get("DYLD_FALLBACK_LIBRARY_PATH", ""))
 
+    # -------------------------------------------------------------------------------------------
+
+    def test_ci_preflight_runs_targeted_workspace_sandbox_scenarios_before_push(self) -> None:
+        """run_repo_ci_preflight executes targeted Zone-2 sandbox-testing Go scenarios via workspace go.work and blocks failures."""
+        with tempfileTemporaryDirectory() as tmpdir, mockPatch.dict(
+            osEnviron, {"FLEET_PREFLIGHT_ACTIVE": ""}, clear=False
+        ):
+            root = pathPath(tmpdir).resolve()
+            ss_dir = root / "safe-socket"
+            ss_dir.mkdir(parents=True)
+            (ss_dir / "go.mod").write_text("module example.com/safe-socket\n\ngo 1.25.8\n", encoding="utf-8")
+            (ss_dir / "pkg.go").write_text("package safesocket\n\nfunc Value() int { return 42 }\n", encoding="utf-8")
+
+            scen_dir = root / "sandbox-testing" / "02-Scenarios" / "go"
+            scen_dir.mkdir(parents=True)
+            (scen_dir / "go.mod").write_text(
+                "module example.com/scenarios\n\ngo 1.25.8\n\nrequire example.com/safe-socket v0.0.0\n",
+                encoding="utf-8",
+            )
+            (root / "go.work").write_text(
+                "go 1.25.8\n\nuse (\n\t./safe-socket\n\t./sandbox-testing/02-Scenarios/go\n)\n",
+                encoding="utf-8",
+            )
+            scen_test = scen_dir / "safe_socket_synth_test.go"
+            scen_test.write_text(
+                'package scenarios\n\nimport (\n\t"testing"\n\tss "example.com/safe-socket"\n)\n\n'
+                'func TestSafeSocketSynthetic(t *testing.T) {\n\tif ss.Value() != 42 { t.Fatal("mismatch") }\n}\n',
+                encoding="utf-8",
+            )
+
+            # 1. Passing Zone-1 + Zone-2 sandbox scenario passes preflight (2 suites: Zone-1 Go + Zone-2 sandbox)
+            ok_res = run_repo_ci_preflight(repo_path=ss_dir, repo_name="safe-socket", workspace_root=root)
+            self.assertTrue(ok_res["passed"], f"Expected passing Zone-2 preflight, got: {ok_res}")
+            self.assertEqual(ok_res["suites_run"], 2)
+
+            # 2. Breaking the unpushed local safe-socket code fails the Zone-2 sandbox scenario via go.work
+            (ss_dir / "pkg.go").write_text("package safesocket\n\nfunc Value() int { return 99 }\n", encoding="utf-8")
+            bad_res = run_repo_ci_preflight(repo_path=ss_dir, repo_name="safe-socket", workspace_root=root)
+            self.assertFalse(bad_res["passed"])
+            self.assertIn("PREFLIGHT_SANDBOX_SCENARIO_FAILED", {e["rule"] for e in bad_res["errors"]})
+
 
 if __name__ == "__main__":
     unittestMain()
