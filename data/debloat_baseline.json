@@ -4792,15 +4792,6 @@
       "recommendation": "Rely solely on atomic operations, or remove the atomic wrapper if a mutex is genuinely required."
     },
     {
-      "category": "Concurrency Bloat",
-      "severity": "High",
-      "file": "flexible-logger/src/notifier/remote_notifier.go",
-      "line": 160,
-      "title": "Mutex guarding atomic primitive operations",
-      "explanation": "A `sync.Mutex` critical section only performs `atomic.*` operations with no non-atomic shared state.",
-      "recommendation": "Rely solely on atomic operations, or remove the atomic wrapper if a mutex is genuinely required."
-    },
-    {
       "category": "Interface Bloat",
       "severity": "Advisory",
       "file": "notif-server/src/interfaces/notifier.go",
@@ -4897,7 +4888,6 @@
     "docker-deployment/scripts/operations.py::Structural Complexity::Long function `stop_native` (163 LOC > 100)",
     "docker-deployment/scripts/setup_nats.py::Silent Exception Swallowing::Silent `except ...: pass` block hides runtime failures",
     "docker-deployment/scripts/setup_nats.py::Structural Complexity::Deep control-flow nesting in `download_and_install_nats` (depth 7 > 4)",
-    "flexible-logger/src/notifier/remote_notifier.go::Concurrency Bloat::Mutex guarding atomic primitive operations",
     "log-server/src/protocols/capnp/logger_msg.rs::Structural Complexity::Large Rust source file (953 LOC > 650)",
     "log-server/src/transport/tls.rs::Structural Complexity::Large Rust source file (776 LOC > 650)",
     "microservice-toolbox/go/pkg/conn_manager/connection.go::Concurrency Bloat::Mutex guarding atomic primitive operations",

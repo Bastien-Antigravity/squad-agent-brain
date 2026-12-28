@@ -726,3 +726,116 @@ def test_fleet_commander_pr_clean_github_reinit_base_and_fleet_guard(tmp_path: p
     assert any(m == "PATCH" and u.endswith("/git/refs/heads/main") and p == {"sha": "root000", "force": True} for m, u, p in api_calls)
     assert any(m == "PUT" and u.endswith("/branches/main/protection") and p["enforce_admins"] is True for m, u, p in api_calls)
     assert any(m == "POST" and u.endswith("/pulls") and p["head"] == "develop" and p["base"] == "main" for m, u, p in api_calls)
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_audit_tier2_toolbox_dynamism_and_relocated_mcp_ai_config(tmp_path: pathlibPath) -> None:
+    """TOOLBOX_ENV_OR_FALLBACK_LEAK blocks env/fallback leaks in microservice-toolbox and relocated mcp_ai_config repairs JSON."""
+    from src.auditing.compliance.infra_rules import audit_tier2_toolbox_dynamism_impl
+    from src.utils.mcp_ai_config import safe_load_and_repair_json
+
+    tb_src = tmp_path / "microservice-toolbox" / "go" / "pkg" / "network" / "bad.go"
+    tb_src.parent.mkdir(parents=True)
+    bad_code = (
+        "package network\n"
+        "import \"os\"\n"
+        "func bad() string {\n"
+        "    _ = os.Getenv(\"STRICT_LOGGER\")\n"
+        "    _ = os.Getenv(\"BASTIEN_TLS_MODE\")\n"
+        "    _ = os.Getenv(\"CONTAINER\")\n"
+        "    return \"unknown-service\"\n"
+        "}\n"
+    )
+    tb_src.write_text(bad_code, encoding="utf-8")
+    violations = audit_tier2_toolbox_dynamism_impl(
+        file_path=tb_src,
+        ext=".go",
+        content=bad_code,
+        lines=bad_code.splitlines(),
+    )
+    assert len(violations) == 4
+    assert all(v["rule"] == "TOOLBOX_ENV_OR_FALLBACK_LEAK" for v in violations)
+
+    # Test files inside microservice-toolbox and non-toolbox repos must not be flagged
+    tb_test = tmp_path / "microservice-toolbox" / "go" / "pkg" / "network" / "bad_test.go"
+    tb_test.write_text(bad_code, encoding="utf-8")
+    assert audit_tier2_toolbox_dynamism_impl(
+        file_path=tb_test,
+        ext=".go",
+        content=bad_code,
+        lines=bad_code.splitlines(),
+    ) == []
+
+    other = tmp_path / "config-server" / "src" / "main.go"
+    other.parent.mkdir(parents=True)
+    other.write_text(bad_code, encoding="utf-8")
+    assert audit_tier2_toolbox_dynamism_impl(
+        file_path=other,
+        ext=".go",
+        content=bad_code,
+        lines=bad_code.splitlines(),
+    ) == []
+
+    # Relocated mcp_ai_config helper preserves files.exclude, repairs broken JSON, and migrates obsidian_rag SSE URL
+    cfg_file = tmp_path / "mcp_config.json"
+    cfg_file.write_text('{"files.exclude": {".git": true,}, "mcpServers": {"broken": 1,}}', encoding="utf-8")
+    repaired = safe_load_and_repair_json(str(cfg_file), "test-mcp", mcp_url="http://127.0.0.1:8090/sse")
+    assert isinstance(repaired, dict)
+    assert repaired["files.exclude"][".git"] is True
+    assert repaired["mcpServers"]["obsidian_rag"]["url"] == "http://127.0.0.1:8090/sse"
+    saved = jsonLoads(cfg_file.read_text(encoding="utf-8"))
+    assert saved["mcpServers"]["obsidian_rag"]["serverURL"] == "http://127.0.0.1:8090/sse"
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_audit_tier2_flexible_logger_dynamism(tmp_path: pathlibPath) -> None:
+    """FLEXIBLE_LOGGER_ENV_OR_FALLBACK_LEAK blocks env/fallback leaks while allowing LOG_DIR in paths.go."""
+    from src.auditing.compliance.infra_rules import audit_tier2_flexible_logger_dynamism_impl
+
+    fl_bad = tmp_path / "flexible-logger" / "src" / "profiles" / "bad.go"
+    fl_bad.parent.mkdir(parents=True)
+    bad_code = (
+        "package profiles\n"
+        "import \"os\"\n"
+        "func bad() string {\n"
+        "    _ = os.Getenv(\"DOCKER_ENV\")\n"
+        "    _ = os.Getenv(\"LOG_DIR\")\n"
+        "    _ = \"/var/log/fleet\"\n"
+        "    return \"127.0.0.1\"\n"
+        "}\n"
+    )
+    fl_bad.write_text(bad_code, encoding="utf-8")
+    violations = audit_tier2_flexible_logger_dynamism_impl(
+        file_path=fl_bad,
+        ext=".go",
+        content=bad_code,
+        lines=bad_code.splitlines(),
+    )
+    assert len(violations) == 4
+    assert all(v["rule"] == "FLEXIBLE_LOGGER_ENV_OR_FALLBACK_LEAK" for v in violations)
+
+    # LOG_DIR inside src/helpers/paths.go is explicitly permitted; DOCKER_ENV is still forbidden there
+    fl_paths = tmp_path / "flexible-logger" / "src" / "helpers" / "paths.go"
+    fl_paths.parent.mkdir(parents=True)
+    good_paths = "package helpers\nimport \"os\"\nfunc dir() string { return os.Getenv(\"LOG_DIR\") }\n"
+    fl_paths.write_text(good_paths, encoding="utf-8")
+    assert audit_tier2_flexible_logger_dynamism_impl(
+        file_path=fl_paths,
+        ext=".go",
+        content=good_paths,
+        lines=good_paths.splitlines(),
+    ) == []
+
+    # Test files inside flexible-logger must not be flagged
+    fl_test = tmp_path / "flexible-logger" / "src" / "profiles" / "bad_test.go"
+    fl_test.write_text(bad_code, encoding="utf-8")
+    assert audit_tier2_flexible_logger_dynamism_impl(
+        file_path=fl_test,
+        ext=".go",
+        content=bad_code,
+        lines=bad_code.splitlines(),
+    ) == []

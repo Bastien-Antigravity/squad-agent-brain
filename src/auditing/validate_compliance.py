@@ -76,6 +76,8 @@ try:
         audit_relative_source_path_safety_impl,
         audit_tier0_pure_config_impl,
         audit_tier1_distconf_dynamism_impl,
+        audit_tier2_flexible_logger_dynamism_impl,
+        audit_tier2_toolbox_dynamism_impl,
         audit_toolbox_bypass_impl,
         audit_unit_test_isolation_impl,
         fix_go_mod_impl,
@@ -105,6 +107,8 @@ except ImportError:
         audit_relative_source_path_safety_impl,
         audit_tier0_pure_config_impl,
         audit_tier1_distconf_dynamism_impl,
+        audit_tier2_flexible_logger_dynamism_impl,
+        audit_tier2_toolbox_dynamism_impl,
         audit_toolbox_bypass_impl,
         audit_unit_test_isolation_impl,
         fix_go_mod_impl,
@@ -764,7 +768,7 @@ class ComplianceAuditor:
                 )
             )
 
-        # 8h. Tier-0 Pure SocketConfig & Tier-1 Distributed-Config Dynamism Guards
+        # 8h. Tier-0 Pure SocketConfig, Tier-1 Distributed-Config & Tier-2 Toolbox Dynamism Guards
         if ext in (".go", ".py", ".rs", ".cpp", ".hpp", ".h", ".c") and not is_test_file:
             violations.extend(
                 audit_tier0_pure_config_impl(
@@ -774,9 +778,25 @@ class ComplianceAuditor:
                     lines=lines,
                 )
             )
+            violations.extend(
+                audit_tier2_toolbox_dynamism_impl(
+                    file_path=file_path,
+                    ext=ext,
+                    content=content,
+                    lines=lines,
+                )
+            )
         if ext == ".go" and not is_test_file:
             violations.extend(
                 audit_tier1_distconf_dynamism_impl(
+                    file_path=file_path,
+                    ext=ext,
+                    content=content,
+                    lines=lines,
+                )
+            )
+            violations.extend(
+                audit_tier2_flexible_logger_dynamism_impl(
                     file_path=file_path,
                     ext=ext,
                     content=content,

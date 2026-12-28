@@ -782,6 +782,169 @@ def audit_tier1_distconf_dynamism_impl(
 
 # -----------------------------------------------------------------------------------------------
 
+_TOOLBOX_FORBIDDEN_ENV_OR_FALLBACK_RE = reCompile(
+    r"""(?:\bSTRICT_LOGGER\b|\bBASTIEN_TLS_[A-Z0-9_]+\b|(?:Getenv|getenv|osGetenv|environ\.get|osEnviron\.get|env::var)\s*\(\s*["']CONTAINER["']\s*\)|["']unknown-service["'])"""
+)
+
+
+def audit_tier2_toolbox_dynamism_impl(
+    *,
+    file_path: pathPath,
+    ext: str,
+    content: str,
+    lines: typeList[str],
+) -> typeList[typeDict[str, typeAny]]:
+    """Enforces pure AppConfig dynamism inside Tier-2 microservice-toolbox (zero STRICT_LOGGER, BASTIEN_TLS_*, CONTAINER, or unknown-service fallbacks)."""
+    violations: typeList[typeDict[str, typeAny]] = []
+    if "microservice-toolbox" not in file_path.parts:
+        return violations
+    if ext not in (".go", ".py", ".rs", ".cpp", ".hpp", ".h", ".c"):
+        return violations
+
+    fn = file_path.name
+    if (
+        fn.endswith(("_test.go", "_test.py"))
+        or fn.startswith("test_")
+        or "tests" in file_path.parts
+        or "examples" in file_path.parts
+        or "integration" in file_path.parts
+    ):
+        return violations
+
+    doc_lines = _python_docstring_lines(content, file_path) if ext == ".py" else set()
+    in_block_comment = False
+    in_rust_cfg_test = False
+
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if ext == ".rs" and stripped.startswith("#[cfg(test)]"):
+            in_rust_cfg_test = True
+        if in_rust_cfg_test:
+            continue
+
+        prev_line = lines[idx - 2] if idx >= 2 else ""
+        if "safe:ignore" in line or "safe:ignore" in prev_line:
+            continue
+
+        if ext == ".py":
+            if idx in doc_lines or not stripped or stripped.startswith("#"):
+                continue
+            code_part = reSplit(r"(?:^|\s)#", line, maxsplit=1)[0]
+        else:
+            work = line
+            if in_block_comment:
+                if "*/" in work:
+                    work = work.split("*/", 1)[1]
+                    in_block_comment = False
+                else:
+                    continue
+            work = reSub(r"/\*.*?\*/", "", work)
+            if "/*" in work:
+                work = work.split("/*", 1)[0]
+                in_block_comment = True
+            code_part = reSub(r"(?<!:)//.*$", "", work)
+
+        if not code_part.strip():
+            continue
+
+        m = reSearch(_TOOLBOX_FORBIDDEN_ENV_OR_FALLBACK_RE, code_part)
+        if m:
+            violations.append({
+                "file": str(file_path),
+                "line": idx,
+                "rule": "TOOLBOX_ENV_OR_FALLBACK_LEAK",
+                "message": (
+                    f"Prohibited out-of-AppConfig env/fallback ({m.group(0)}) inside Tier-2 microservice-toolbox. "
+                    "Consume validated AppConfig values directly with zero silent fallbacks."
+                ),
+            })
+
+    return violations
+
+
+# -----------------------------------------------------------------------------------------------
+
+_FLEX_LOGGER_ENV_CALL_RE = reCompile(r"""\bos\.(?:Getenv|LookupEnv)\s*\(\s*["']([^"']+)["']\s*\)""")
+_FLEX_LOGGER_FORBIDDEN_LITERAL_RE = reCompile(
+    r"""(?:\bSTRICT_LOGGER\b|\bDOCKER_ENV\b|\bBASTIEN_TLS_[A-Z0-9_]+\b|\bLOG_SERVER_PORT\b|\bNOTIF_SERVER_PORT\b|/var/log/fleet|["'](?:unknown-service|127\.0\.0\.1|127\.0\.0\.2|0\.0\.0\.0|0\.0\.1)["']|effectiveName\s*=\s*["']application["'])"""
+)
+_FLEX_LOGGER_PATHS_ALLOWED_ENVS = frozenset({"LOG_DIR"})
+
+
+def audit_tier2_flexible_logger_dynamism_impl(
+    *,
+    file_path: pathPath,
+    ext: str,
+    content: str,
+    lines: typeList[str],
+) -> typeList[typeDict[str, typeAny]]:
+    """Enforces pure AppConfig dynamism inside Tier-2 flexible-logger (zero out-of-scope env vars or hardcoded fallbacks)."""
+    violations: typeList[typeDict[str, typeAny]] = []
+    if "flexible-logger" not in file_path.parts or ext != ".go":
+        return violations
+
+    fn = file_path.name
+    if fn.endswith("_test.go") or "tests" in file_path.parts or "examples" in file_path.parts:
+        return violations
+
+    parts = file_path.parts
+    fl_idx = parts.index("flexible-logger")
+    rel_parts = parts[fl_idx + 1 :]
+    is_paths_file = len(rel_parts) >= 3 and rel_parts[0] == "src" and rel_parts[1] == "helpers" and rel_parts[2] == "paths.go"
+
+    in_block_comment = False
+    for idx, line in enumerate(lines, 1):
+        prev_line = lines[idx - 2] if idx >= 2 else ""
+        if "safe:ignore" in line or "safe:ignore" in prev_line:
+            continue
+
+        work = line
+        if in_block_comment:
+            if "*/" in work:
+                work = work.split("*/", 1)[1]
+                in_block_comment = False
+            else:
+                continue
+        work = reSub(r"/\*.*?\*/", "", work)
+        if "/*" in work:
+            work = work.split("/*", 1)[0]
+            in_block_comment = True
+        code_part = reSub(r"(?<!:)//.*$", "", work)
+        if not code_part.strip():
+            continue
+
+        env_match = reSearch(_FLEX_LOGGER_ENV_CALL_RE, code_part)
+        if env_match:
+            env_name = env_match.group(1)
+            if not (is_paths_file and env_name in _FLEX_LOGGER_PATHS_ALLOWED_ENVS):
+                violations.append({
+                    "file": str(file_path),
+                    "line": idx,
+                    "rule": "FLEXIBLE_LOGGER_ENV_OR_FALLBACK_LEAK",
+                    "message": (
+                        f"Prohibited os.Getenv/LookupEnv({env_name!r}) inside Tier-2 flexible-logger. "
+                        "Consume AppConfig/ProfileSpec directly (only LOG_DIR is permitted in src/helpers/paths.go)."
+                    ),
+                })
+                continue
+
+        lit_match = reSearch(_FLEX_LOGGER_FORBIDDEN_LITERAL_RE, code_part)
+        if lit_match:
+            violations.append({
+                "file": str(file_path),
+                "line": idx,
+                "rule": "FLEXIBLE_LOGGER_ENV_OR_FALLBACK_LEAK",
+                "message": (
+                    f"Prohibited out-of-AppConfig env/fallback ({lit_match.group(0)}) inside Tier-2 flexible-logger. "
+                    "Resolve paths, TLS, and endpoints dynamically through AppConfig/ProfileSpec."
+                ),
+            })
+
+    return violations
+
+
+# -----------------------------------------------------------------------------------------------
+
 _ABS_PATH_VAR_PREFIXES = ("abs_", "full_", "resolved", "file_path", "target_file", "target_path")
 _ABS_PATH_EXACT_NAMES = frozenset({"path", "p", "f", "abs_path", "full_path", "resolved"})
 

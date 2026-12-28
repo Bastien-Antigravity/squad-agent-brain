@@ -43,7 +43,7 @@ from typing import Any as typeAny, Callable as typeCallable
 
 def setup_mcp_impl(*, vault_root_path: pathPath, mode_choice: str, get_config_fn: typeCallable) -> None:
     """Configures MCP filesystem or obsidian_rag SSE servers across AI IDE/CLI JSON settings."""
-    from microservice_toolbox.utils.mcp_ai_config import safe_load_and_repair_json
+    from src.utils.mcp_ai_config import safe_load_and_repair_json
 
     vault_root = str(vault_root_path)
     rag_dir = osPathJoin(vault_root, "09-RAG-Engine")
