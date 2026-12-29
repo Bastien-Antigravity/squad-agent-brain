@@ -171,7 +171,7 @@ def generate_common_files(
     ffi_shas = load_fleet_ffi_shas()
     if lang == "go":
         dockerfile = f"""# === BUILD STAGE ===
-FROM golang:1.25-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/{name}"
 
@@ -245,7 +245,7 @@ ENTRYPOINT ["/{name}/{name}"]
     elif lang == "cpp":
         create_file(target_dir / "fleet-ffi.lock", render_fleet_ffi_lock(ffi_shas), dry_run)
         dockerfile = f"""# === BUILD STAGE (Compile CGO shared libraries + C++ binary) ===
-FROM golang:1.25-alpine AS go-builder
+FROM golang:1.26-alpine AS go-builder
 
 LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/{name}"
 
@@ -304,7 +304,7 @@ ENTRYPOINT ["/{name}/{name}"]
     else:
         create_file(target_dir / "fleet-ffi.lock", render_fleet_ffi_lock(ffi_shas), dry_run)
         dockerfile = f"""# === BUILD STAGE (Compile CGO libunilog.so) ===
-FROM golang:1.25-alpine AS go-builder
+FROM golang:1.26-alpine AS go-builder
 
 LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/{name}"
 

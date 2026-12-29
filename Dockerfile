@@ -1,5 +1,5 @@
 # === BUILD STAGE (Compile CGO libunilog.so, libdistconf.so, libsafesocket.so) ===
-FROM golang:1.25-bookworm AS go-builder
+FROM golang:1.26-bookworm AS go-builder
 
 WORKDIR /workspace
 

@@ -166,12 +166,12 @@ def audit_dockerfile_impl(file_path: pathPath) -> typeList[typeDict[str, typeAny
         from_match = reMatch(r"^FROM\s+([^\s]+)", stripped, flags=reIgnoreCase)
         if from_match:
             image_ref = from_match.group(1)
-            if image_ref.startswith("golang:") and not image_ref.startswith("golang:1.25"):
+            if image_ref.startswith("golang:") and not image_ref.startswith("golang:1.26"):
                 violations.append({
                     "file": str(file_path),
                     "line": idx,
                     "rule": "DOCKERFILE_RUNTIME_PIN_DRIFT",
-                    "message": f"Go image '{image_ref}' violates Fixed Version Rule (must pin to golang:1.25*).",
+                    "message": f"Go image '{image_ref}' violates Fixed Version Rule (must pin to golang:1.26*).",
                 })
             elif image_ref.startswith("python:") and not image_ref.startswith("python:3.12"):
                 violations.append({

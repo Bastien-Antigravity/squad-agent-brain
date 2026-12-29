@@ -376,7 +376,7 @@ def test_dockerfile_reproducibility_compliance_rules(tmp_path: Path) -> None:
 
     bad_df = tmp_path / "Dockerfile"
     bad_df.write_text(
-        "FROM golang:1.25-alpine AS builder\n"
+        "FROM golang:1.26-alpine AS builder\n"
         'LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/demo"\n'
         "RUN git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/microservice-toolbox.git /workspace/microservice-toolbox\n"
         "RUN go work init ./demo ./microservice-toolbox\n"
@@ -391,7 +391,7 @@ def test_dockerfile_reproducibility_compliance_rules(tmp_path: Path) -> None:
     good_df = tmp_path / "good" / "Dockerfile"
     good_df.parent.mkdir()
     good_df.write_text(
-        "FROM golang:1.25-alpine AS builder\n"
+        "FROM golang:1.26-alpine AS builder\n"
         'LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/demo"\n'
         'ENV GOPRIVATE="github.com/Bastien-Antigravity/*" GOWORK=off\n'
         "COPY go.mod go.sum ./\n"

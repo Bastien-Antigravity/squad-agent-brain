@@ -28,7 +28,7 @@ from typing import Any as typeAny, Dict as typeDict, List as typeList, Set as ty
 
 # -----------------------------------------------------------------------------------------------
 
-CANONICAL_GO_VERSION = "1.25.8"
+CANONICAL_GO_VERSION = "1.26.12"
 
 _RETIRED_PYTHON_PACKAGES: typeSet[str] = {"vulture"}
 

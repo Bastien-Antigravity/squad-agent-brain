@@ -228,17 +228,17 @@ class TestCIPreflightAndDependabot(unittestTestCase):
             root = pathPath(tmpdir).resolve()
             ss_dir = root / "safe-socket"
             ss_dir.mkdir(parents=True)
-            (ss_dir / "go.mod").write_text("module example.com/safe-socket\n\ngo 1.25.8\n", encoding="utf-8")
+            (ss_dir / "go.mod").write_text("module example.com/safe-socket\n\ngo 1.26.12\n", encoding="utf-8")
             (ss_dir / "pkg.go").write_text("package safesocket\n\nfunc Value() int { return 42 }\n", encoding="utf-8")
 
             scen_dir = root / "sandbox-testing" / "02-Scenarios" / "go"
             scen_dir.mkdir(parents=True)
             (scen_dir / "go.mod").write_text(
-                "module example.com/scenarios\n\ngo 1.25.8\n\nrequire example.com/safe-socket v0.0.0\n",
+                "module example.com/scenarios\n\ngo 1.26.12\n\nrequire example.com/safe-socket v0.0.0\n",
                 encoding="utf-8",
             )
             (root / "go.work").write_text(
-                "go 1.25.8\n\nuse (\n\t./safe-socket\n\t./sandbox-testing/02-Scenarios/go\n)\n",
+                "go 1.26.12\n\nuse (\n\t./safe-socket\n\t./sandbox-testing/02-Scenarios/go\n)\n",
                 encoding="utf-8",
             )
             scen_test = scen_dir / "safe_socket_synth_test.go"

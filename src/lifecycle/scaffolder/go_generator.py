@@ -3,7 +3,7 @@
 
 """
 ESSENTIAL PROCESS:
-Generates a compliant Go 1.25 microservice repository skeleton wired to microservice-toolbox
+Generates a compliant Go 1.26 microservice repository skeleton wired to microservice-toolbox
 (BootstrapService, OnLiveConfUpdate, PublishWithLifecycle, ExchangeContracts, OpenMFE, and
 standalone Zone-1 unit tests).
 
@@ -316,7 +316,7 @@ type StatusPayload struct {{
 
     go_mod = f"""module github.com/Bastien-Antigravity/{name}
 
-go 1.25.8
+go 1.26.12
 
 require (
 	github.com/Bastien-Antigravity/distributed-config v0.0.1
