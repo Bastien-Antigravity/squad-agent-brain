@@ -52,21 +52,13 @@ from re import (
     sub as reSub,
 )
 from subprocess import run as subprocessRun
-from sys import exit as sysExit, path as sysPath
+from sys import exit as sysExit
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Set as typeSet, Tuple as typeTuple
 from yaml import safe_load as yamlSafeLoad
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for _parent in pathPath(__file__).resolve().parents:
-        _toolbox_py = _parent / "microservice-toolbox" / "python"
-        if _toolbox_py.exists():
-            sysPath.insert(0, str(_toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_audit_architecture")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_audit_architecture")
 
 from lib.orchestration_lib import resolve_vault_and_workspace
 from src.fleet.fleet_commander import TOPOLOGICAL_TIERS
@@ -100,15 +92,68 @@ ADAPTER_RUNTIME_RINGS = frozenset({
     "cmd",
 })
 
-CONTAINER_SERVICE_SLICES: typeDict[str, str] = {
-    "config-server": "config-server.yaml",
-    "notif-server": "notif-server.yaml",
-    "log-server": "log-server.yaml",
-    "tele-remote": "tele-remote.yaml",
-    "web-interface": "web-interface.yaml",
-    "08-Squad-Agent": "squad-agent.yaml",
-    "09-RAG-Engine": "rag-engine.yaml",
-}
+_INFRA_ONLY_SLICES = frozenset({"nats.yaml"})
+
+# -----------------------------------------------------------------------------------------------
+
+
+def _load_optional_json(*, file_path: pathPath) -> typeOptional[typeDict[str, typeAny]]:
+    """Loads an optional JSON manifest if present on disk, returning None when absent."""
+    try:
+        with open(file_path, "r", encoding="utf-8") as fh:
+            data = jsonLoad(fh)
+        return data if isinstance(data, dict) else None
+    except FileNotFoundError:
+        return None
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def discover_container_service_slices(
+    *,
+    vault_root: pathPath,
+    workspace_root: pathPath,
+) -> typeList[typeTuple[str, pathPath, str]]:
+    """Dynamically maps docker-deployment service YAML slices to owning microservice repositories."""
+    slices_dir = workspace_root / "docker-deployment" / "modes" / "docker" / "config" / "services"
+    if not slices_dir.is_dir():
+        return []
+
+    inv_entries: typeList[typeTuple[str, pathPath]] = []
+    inv_path = vault_root / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
+    inv_data = _load_optional_json(file_path=inv_path)
+    if inv_data is not None:
+        for repo in inv_data.get("repositories", []):
+            rname = str(repo.get("name", "")).strip()
+            rrel = str(repo.get("path", "")).strip()
+            if rname and rrel:
+                rpath = (workspace_root / rrel).resolve()
+                if rpath.is_dir():
+                    inv_entries.append((rname, rpath))
+
+    mapped: typeList[typeTuple[str, pathPath, str]] = []
+    for slice_path in sorted(slices_dir.glob("*.yaml")):
+        slice_file = slice_path.name
+        if slice_file in _INFRA_ONLY_SLICES:
+            continue
+        slug = slice_path.stem.lower()
+        matched_name = ""
+        matched_path: typeOptional[pathPath] = None
+        for rname, rpath in inv_entries:
+            rlower = rname.lower()
+            if rlower == slug or rlower.endswith(f"-{slug}"):
+                matched_name = rname
+                matched_path = rpath
+                break
+        if matched_path is None:
+            direct = workspace_root / slice_path.stem
+            if direct.is_dir():
+                matched_name = direct.name
+                matched_path = direct.resolve()
+        if matched_path is not None:
+            mapped.append((matched_name, matched_path, slice_file))
+    return mapped
 
 # -----------------------------------------------------------------------------------------------
 
@@ -395,8 +440,11 @@ def audit_config_slice_and_secret_parity(*, workspace_root: pathPath) -> typeLis
         r"""(?:GetListenAddr|GetGRPCListenAddr|GetRESTAddr|GetCapability|get_listen_addr|get_grpc_listen_addr|get_rest_addr|get_capability)\s*\(\s*["']([a-z][a-z0-9_]+)["']"""
     )
 
-    for repo_name, slice_file in CONTAINER_SERVICE_SLICES.items():
-        repo_path = (workspace_root / "obsidian-brain" / repo_name) if repo_name.startswith(("08-", "09-")) else (workspace_root / repo_name)
+    vault_root = workspace_root / "obsidian-brain"
+    for repo_name, repo_path, slice_file in discover_container_service_slices(
+        vault_root=vault_root,
+        workspace_root=workspace_root,
+    ):
         if not repo_path.is_dir():
             continue
         slice_path = slices_dir / slice_file
@@ -511,26 +559,27 @@ def audit_config_slice_and_secret_parity(*, workspace_root: pathPath) -> typeLis
 
     # Verify config-server.yaml broadcast capabilities (docker & production) never expose cross-service secrets
     for cs_slice_path in (slices_dir / "config-server.yaml", prod_slices_dir / "config-server.yaml"):
-        if cs_slice_path.exists():
-            try:
-                cs_doc = yamlSafeLoad(cs_slice_path.read_text(encoding="utf-8")) or {}
-            except Exception:
-                cs_doc = {}
-            cs_caps = cs_doc.get("capabilities", {}) or {}
-            forbidden_secret_keys = frozenset({"token", "password", "chat_id", "allowed_users"})
-            for cap_name, cap_val in cs_caps.items():
-                if not isinstance(cap_val, dict):
-                    continue
-                for k, v in cap_val.items():
-                    if k in forbidden_secret_keys or "ENC(" in str(v):
-                        violations.append({
-                            "rule": "BROADCAST_SECRET_LEAK",
-                            "severity": "ERROR",
-                            "repo": "docker-deployment",
-                            "file": str(cs_slice_path),
-                            "line": 1,
-                            "message": f"config-server.yaml capabilities.{cap_name}.{k} must not broadcast secret values.",
-                        })
+        try:
+            cs_doc = yamlSafeLoad(cs_slice_path.read_text(encoding="utf-8")) or {}
+        except FileNotFoundError:
+            continue
+        except Exception:
+            cs_doc = {}
+        cs_caps = cs_doc.get("capabilities", {}) or {}
+        forbidden_secret_keys = frozenset({"token", "password", "chat_id", "allowed_users"})
+        for cap_name, cap_val in cs_caps.items():
+            if not isinstance(cap_val, dict):
+                continue
+            for k, v in cap_val.items():
+                if k in forbidden_secret_keys or "ENC(" in str(v):
+                    violations.append({
+                        "rule": "BROADCAST_SECRET_LEAK",
+                        "severity": "ERROR",
+                        "repo": "docker-deployment",
+                        "file": str(cs_slice_path),
+                        "line": 1,
+                        "message": f"config-server.yaml capabilities.{cap_name}.{k} must not broadcast secret values.",
+                    })
 
     # Verify zero unencrypted secrets exist in committed docker-deployment YAML config slices
     from src.auditing.audit_secret_leakage import SecretLeakAuditor
@@ -649,11 +698,12 @@ def audit_test_integrity(*, repo_path: pathPath) -> typeDict[str, typeList[typeD
                     if show_res.returncode == 0:
                         base_total += count_tests_in_source(ext=ext, content=show_res.stdout)
                     wt_file = repo_path / rel
-                    if wt_file.is_file():
-                        wt_total += count_tests_in_source(
-                            ext=ext,
-                            content=wt_file.read_text(encoding="utf-8", errors="ignore"),
-                        )
+                    try:
+                        wt_content = wt_file.read_text(encoding="utf-8", errors="ignore")
+                    except OSError:
+                        wt_content = None
+                    if wt_content is not None:
+                        wt_total += count_tests_in_source(ext=ext, content=wt_content)
                 if wt_total < base_total:
                     errors.append({
                         "rule": "TEST_REMOVAL_REGRESSION",
@@ -724,16 +774,18 @@ def run_architecture_audit(
     if is_fleet:
         inv_path = vault_root / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
         repo_paths: typeList[pathPath] = []
-        if inv_path.exists():
+        try:
             with open(inv_path, "r", encoding="utf-8") as f:
                 data = jsonLoad(f)
-            for entry in data.get("repositories", []):
-                if entry.get("exclude_from_compliance", False):
-                    continue
-                rel = entry.get("path", "").lstrip("./")
-                rp = (workspace_root / rel).resolve()
-                if rp.is_dir():
-                    repo_paths.append(rp)
+        except FileNotFoundError:
+            data = {}
+        for entry in data.get("repositories", []):
+            if entry.get("exclude_from_compliance", False):
+                continue
+            rel = entry.get("path", "").lstrip("./")
+            rp = (workspace_root / rel).resolve()
+            if rp.is_dir():
+                repo_paths.append(rp)
     else:
         repo_paths = [target.resolve() if target else pathPath.cwd().resolve()]
 

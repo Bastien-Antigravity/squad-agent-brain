@@ -26,7 +26,7 @@ from asyncio import (
 from atexit import register as atexitRegister
 from typing import Any as typeAny, Optional as typeOptional
 
-from microservice_toolbox.teleremote import Action, TeleClient
+from microservice_toolbox.teleremote import Action as toolboxAction, TeleClient as toolboxTeleClient
 from src.core.switch_mode import MODES
 
 # -----------------------------------------------------------------------------------------------
@@ -39,7 +39,7 @@ class MenuManager:
 
     # -------------------------------------------------------------------------------------------
 
-    def __init__(self, tc: TeleClient, controller: typeAny, logger: typeAny, config: typeAny = None):
+    def __init__(self, tc: toolboxTeleClient, controller: typeAny, logger: typeAny, config: typeAny = None):
         self.tc = tc
         self.controller = controller
         self.logger = logger
@@ -69,7 +69,7 @@ class MenuManager:
             except Exception as err:
                 await self.tc.send_telemetry(f"❌ Error fetching status: {err}")
 
-        actions.append(Action(label="ℹ️ Status / Mode", callback=handle_status))
+        actions.append(toolboxAction(label="ℹ️ Status / Mode", callback=handle_status))
 
         # 2. Mode Switch Submenu
         mode_submenu = []
@@ -84,9 +84,9 @@ class MenuManager:
                     else:
                         await self.tc.send_telemetry(f"❌ Failed: {msg}")
                 return mode_cb
-            mode_submenu.append(Action(label=mode_name, callback=make_mode_callback(mode_key, mode_name)))
+            mode_submenu.append(toolboxAction(label=mode_name, callback=make_mode_callback(mode_key, mode_name)))
 
-        actions.append(Action(label="🕹️ Switch Mode", sub_menu=mode_submenu))
+        actions.append(toolboxAction(label="🕹️ Switch Mode", sub_menu=mode_submenu))
 
         # 3. Command Execution Submenu
         command_submenu = []
@@ -106,9 +106,9 @@ class MenuManager:
                         await self.tc.send_telemetry(f"❌ Failed: {msg}")
                 return cmd_cb
 
-            command_submenu.append(Action(label=f"Run {cmd_name}", callback=make_cmd_callback(cmd_name)))
+            command_submenu.append(toolboxAction(label=f"Run {cmd_name}", callback=make_cmd_callback(cmd_name)))
 
-        actions.append(Action(label="🚀 Execute Command", sub_menu=command_submenu))
+        actions.append(toolboxAction(label="🚀 Execute Command", sub_menu=command_submenu))
 
         # 4. AutoRepair Incidents Submenu
         incident_submenu = []
@@ -128,7 +128,7 @@ class MenuManager:
             self.rebuild_menu()
 
         toggle_label = "⏸️ Disable AutoRepair" if ar_enabled else "▶️ Enable AutoRepair"
-        incident_submenu.append(Action(label=toggle_label, callback=handle_toggle_autorepair))
+        incident_submenu.append(toolboxAction(label=toggle_label, callback=handle_toggle_autorepair))
 
         incidents = self.controller.list_incidents(limit=10)
         pending = [i for i in incidents if i.get("status") in ("AWAITING_APPROVAL", "PROPOSAL_ONLY")]
@@ -146,7 +146,7 @@ class MenuManager:
                 )
             await self.tc.send_telemetry("\n".join(lines))
 
-        incident_submenu.append(Action(label="📋 Recent Incidents", callback=handle_list_incidents))
+        incident_submenu.append(toolboxAction(label="📋 Recent Incidents", callback=handle_list_incidents))
 
         for inc in pending[:5]:
             inc_id = inc.get("incident_id", "")
@@ -178,14 +178,14 @@ class MenuManager:
                 return reject_cb
 
             incident_submenu.append(
-                Action(label=f"✅ Approve {svc_name} ({inc_id[:10]})", callback=make_approve_cb(inc_id, svc_name))
+                toolboxAction(label=f"✅ Approve {svc_name} ({inc_id[:10]})", callback=make_approve_cb(inc_id, svc_name))
             )
             incident_submenu.append(
-                Action(label=f"🛑 Reject {inc_id[:10]}", callback=make_reject_cb(inc_id))
+                toolboxAction(label=f"🛑 Reject {inc_id[:10]}", callback=make_reject_cb(inc_id))
             )
 
         state_tag = "ON" if ar_enabled else "PAUSED"
-        actions.append(Action(label=f"🩺 AutoRepair [{state_tag}] ({len(pending)})", sub_menu=incident_submenu))
+        actions.append(toolboxAction(label=f"🩺 AutoRepair [{state_tag}] ({len(pending)})", sub_menu=incident_submenu))
 
         self.tc.update_actions(actions)
 
@@ -195,14 +195,14 @@ class MenuManager:
         try:
             loop = asyncioGetRunningLoop()
             loop.create_task(push())
-        except RuntimeError:
-            pass
+        except RuntimeError as exc:
+            self.logger.debug(f"SquadTelegramMenu : Menu push deferred without running event loop ({exc})")
 
 
 # -----------------------------------------------------------------------------------------------
 
 
-def SetupTelegram(config: typeAny, controller: typeAny, logger: typeAny) -> typeOptional[TeleClient]:
+def SetupTelegram(config: typeAny, controller: typeAny, logger: typeAny) -> typeOptional[toolboxTeleClient]:
     """Initializes dynamic Tele-Remote client, binds TLS/auth policy, and registers exit handlers."""
     try:
         tele_addr = config.get_listen_addr("tele_remote")
@@ -213,7 +213,7 @@ def SetupTelegram(config: typeAny, controller: typeAny, logger: typeAny) -> type
         return None
 
     logger.info(f"SquadTelegramMenu : Initializing dynamic Telegram Client connecting to {host}:{port}...")
-    tc = TeleClient("Squad Control", host, port, logger)
+    tc = toolboxTeleClient("Squad Control", host, port, logger)
     try:
         tc.configure_from_app_config(config, "squad_agent")
     except Exception as cfg_err:

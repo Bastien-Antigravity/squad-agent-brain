@@ -18,7 +18,7 @@ KEY PARAMETERS:
 
 # -----------------------------------------------------------------------------
 
-from typing import Any
+from typing import Any as typeAny
 from src.agents.base_agent import BaseAgent
 from src.interfaces import SquadEventBus
 
@@ -29,7 +29,7 @@ class PatternSentinelAgent(BaseAgent):
     PatternSentinel agent daemon. Specialised in layout coherence checks,
     identifying anti-patterns, and enforcing strategic rules.
     """
-    def __init__(self, *, config: Any, logger: Any, pg_pool: Any, event_bus: SquadEventBus):
+    def __init__(self, *, config: typeAny, logger: typeAny, pg_pool: typeAny, event_bus: SquadEventBus):
         super().__init__(
             role_name="patternsentinel",
             prompt_file="12-PatternSentinel/Prompt-Pattern-Sentinel.md",

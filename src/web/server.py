@@ -27,7 +27,8 @@ from fastapi import FastAPI as fastapiFastAPI
 from fastapi.staticfiles import StaticFiles as fastapiStaticFiles
 from fastapi.middleware.cors import CORSMiddleware as fastapiCORSMiddleware
 from uvicorn import Config as uvicornConfig, Server as uvicornServer
-from microservice_toolbox.spec import ServiceSpec as toolboxServiceSpec, publish_service_spec as toolboxPublishServiceSpec
+from microservice_toolbox.contracts import display_address as contractsDisplayAddress
+from microservice_toolbox.spec import publish_service_spec as toolboxPublishServiceSpec
 from microservice_toolbox.trace import MissionIDMiddleware as toolboxMissionIDMiddleware
 
 # -----------------------------------------------------------------------------------------------
@@ -73,22 +74,22 @@ def register_mfe_with_web_interface(config, logger, sa_ip, sa_port):
             .get("target_brain_id", "obsidian-brain")
         ) or "obsidian-brain"
 
-    if sa_ip in ("0.0.0.0", "", "::"):
-        client_ip = osEnviron.get("HOST_IP", "127.0.0.2") if osEnviron.get("DOCKER_ENV") == "true" else "127.0.0.1"
+    if sa_ip in ("0.0.0.0", "", "::") and osEnviron.get("DOCKER_ENV") == "true" and osEnviron.get("HOST_IP"):
+        display_endpoint = f"{osEnviron['HOST_IP']}:{sa_port}"
     else:
-        client_ip = sa_ip
+        display_endpoint = contractsDisplayAddress(f"{sa_ip}:{sa_port}")
 
     if brain_id in ("obsidian-brain", "root", "main"):
         service_name = "squad_agent"
         service_tag = "squad-agent-mfe"
         nav_title = "🤖 Squad Command"
-        mfe_url = f"http://{client_ip}:{sa_port}/static/mfe.js"
+        mfe_url = f"http://{display_endpoint}/static/mfe.js"
     else:
         safe_slug = brain_id.replace("_", "-").lower()
         service_name = f"squad_agent_{brain_id.replace('-', '_')}"
         service_tag = f"squad-agent-{safe_slug}-mfe"
         nav_title = f"🤖 Squad ({brain_id})"
-        mfe_url = f"http://{client_ip}:{sa_port}/static/mfe.js?tag={service_tag}"
+        mfe_url = f"http://{display_endpoint}/static/mfe.js?tag={service_tag}"
 
     from src.rest.contracts import build_squad_agent_contracts
     contracts_env = build_squad_agent_contracts(app=app, config=config)
@@ -109,9 +110,8 @@ def register_mfe_with_web_interface(config, logger, sa_ip, sa_port):
         framing=f"Port {sa_port} REST & WS",
         doc_link="obsidian-brain/06-Microservices/Squad-Agent-Hub.md",
         data_structure={"contracts": contract_list},
+        contracts=contract_list,
     )
-    if hasattr(toolboxServiceSpec, "__dataclass_fields__") and "contracts" in toolboxServiceSpec.__dataclass_fields__:
-        pub_kwargs["contracts"] = contract_list
 
     toolboxPublishServiceSpec(
         config,

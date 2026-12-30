@@ -157,8 +157,7 @@ class TestScaffoldUnits(unittest.TestCase):
         main_py = self.test_dir / "main.py"
         self.assertTrue(main_py.exists(), "main.py must exist")
         main_content = main_py.read_text(encoding="utf-8")
-        self.assertIn("microservice_toolbox.config.loader", main_content)
-        self.assertIn(f'unilogUniLog(app_name="{name}"', main_content)
+        self.assertIn(f'toolboxInitMicroservice("{name}"', main_content)
         self.assertIn("build_service_contracts", main_content)
         self.assertIn("lifecycleNewManagerWithLogger(logger)", main_content)
         self.assertIn('lm.register("StopService", controller.stop)', main_content)
@@ -256,7 +255,7 @@ class TestScaffoldUnits(unittest.TestCase):
         )
 
     def test_generate_common_files_python(self):
-        """Verify Python Dockerfile includes multi-stage build and microservice-toolbox installation."""
+        """Verify Python Dockerfile, .dockerignore, AGENTS.md, and Makefile enforce local .venv."""
         name = "test-py-common"
         generate_common_files(self.test_dir, name, lang="python", port=8092, desc="Py Desc", dry_run=False)
 
@@ -266,11 +265,25 @@ class TestScaffoldUnits(unittest.TestCase):
         self.assertIn("libunilog.so", dockerfile)
         self.assertIn("COPY fleet-ffi.lock /workspace/fleet-ffi.lock", dockerfile)
         self.assertIn("GOWORK=off", dockerfile)
-        self.assertIn("pip install --no-cache-dir /tmp/microservice-toolbox/python /tmp/unilog-python", dockerfile)
+        self.assertIn(f'ENV VIRTUAL_ENV="/{name}/.venv"', dockerfile)
+        self.assertIn('"$VIRTUAL_ENV/bin/python" -m pip install --no-cache-dir /tmp/microservice-toolbox/python /tmp/unilog-python', dockerfile)
         self.assertTrue((self.test_dir / "fleet-ffi.lock").exists())
+        self.assertTrue((self.test_dir / ".dockerignore").exists())
 
-        # Makefile should NOT be generated for pure Python
-        self.assertFalse((self.test_dir / "Makefile").exists())
+        makefile = (self.test_dir / "Makefile").read_text(encoding="utf-8")
+        for target in ("setup:", "check-venv:", "test:", "run:", "verify:"):
+            self.assertIn(target, makefile)
+        self.assertIn("-m pip install", makefile)
+        self.assertIn("-m pytest tests/", makefile)
+        self.assertNotIn("$(if $(wildcard", makefile)
+
+        agents_md = (self.test_dir / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("make setup", agents_md)
+        self.assertIn("make test", agents_md)
+        self.assertIn("make verify", agents_md)
+        self.assertIn("make run", agents_md)
+        self.assertNotIn("pip install -r requirements.txt", agents_md)
+        self.assertNotIn("python3 main.py", agents_md)
 
     def test_generate_common_files_rust(self):
         """Verify Rust common files generation includes multi-stage Dockerfile and cargo Makefile."""
@@ -375,9 +388,11 @@ class TestScaffoldUnits(unittest.TestCase):
         generate_python_scaffold(py_dir, "external-py-svc", 8126, "External L4 Python service", dry_run=False, layer="L4")
         generate_common_files(py_dir, "external-py-svc", lang="python", port=8126, desc="External L4 Python service", dry_run=False, layer="L4")
         main_py = (py_dir / "main.py").read_text(encoding="utf-8")
-        self.assertIn("BASTIEN_CORE_ROOT", main_py)
-        self.assertIn("microservice-toolbox", main_py)
         self.assertIn("bootstrap_microservice", main_py)
+        self.assertNotIn(".parents", main_py)
+        self.assertNotIn("sys.path", main_py)
+        self.assertNotIn("sysPath.insert", main_py)
+        self.assertNotIn("sysPath.append", main_py)
         ast.parse(main_py)
         self.assertEqual((py_dir / "VERSION.txt").read_text(encoding="utf-8").strip(), "0.0.1")
 

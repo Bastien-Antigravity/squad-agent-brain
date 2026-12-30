@@ -30,20 +30,12 @@ KEY PARAMETERS:
 from argparse import ArgumentParser as argArgumentParser
 from json import dumps as jsonDumps, loads as jsonLoads
 from pathlib import Path as pathPath
-from sys import exit as sysExit, path as sysPath
+from sys import exit as sysExit
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for _parent in pathPath(__file__).resolve().parents:
-        _toolbox_py = _parent / "microservice-toolbox" / "python"
-        if _toolbox_py.exists():
-            sysPath.insert(0, str(_toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_fleet_audit")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_fleet_audit")
 
 from lib.orchestration_lib import resolve_vault_and_workspace
 from src.auditing.audit_architecture import run_architecture_audit

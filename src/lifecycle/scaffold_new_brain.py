@@ -425,7 +425,7 @@ def scaffold_brain(
     if launch_docker and not dry_run:
         launch_satellite_docker(target_path, target_name, sa_port)
 
-    is_ephemeral_test_dir = "test_brain_scaffold_" in str(target_path).replace("\\", "/")
+    is_ephemeral_test_dir = "test_brain_scaffold_" in target_path.as_posix()
     if not dry_run and not sandbox and not is_ephemeral_test_dir:
         _register_workspace_with_rag(target_name, target_path, logger)
 

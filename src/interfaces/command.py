@@ -12,18 +12,18 @@ KEY PARAMETERS:
 None (Abstract Base Interface).
 """
 
-from abc import ABC, abstractmethod
+from abc import ABC as abcABC, abstractmethod as abcAbstractmethod
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
-class Command(ABC):
+class Command(abcABC):
     """
     Abstract base class representing an executable CLI command.
     """
 
-    # -----------------------------------------------------------------------------
+    # -------------------------------------------------------------------------------------------
 
-    @abstractmethod
+    @abcAbstractmethod
     def execute(self, *args, **kwargs) -> None:
         """
         Executes the command logic with optional arguments.

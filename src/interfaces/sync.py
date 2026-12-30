@@ -12,18 +12,18 @@ KEY PARAMETERS:
 None (Abstract Base Interface).
 """
 
-from abc import ABC, abstractmethod
+from abc import ABC as abcABC, abstractmethod as abcAbstractmethod
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
-class SyncService(ABC):
+class SyncService(abcABC):
     """
     Abstract base class representing a synchronization service.
     """
 
-    # -----------------------------------------------------------------------------
+    # -------------------------------------------------------------------------------------------
 
-    @abstractmethod
+    @abcAbstractmethod
     def sync(self, *args, **kwargs) -> None:
         """
         Runs the synchronization routine.

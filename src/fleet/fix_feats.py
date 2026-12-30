@@ -14,22 +14,12 @@ KEY PARAMETERS:
 None (Auditing and fixing utility).
 """
 
-from sys import path as sysPath
-from pathlib import Path as pathPath
 from os import walk as osWalk, listdir as osListdir, rename as osRename, makedirs as osMakedirs
 from os.path import join as osPathJoin, exists as osPathExists, basename as osPathBasename
 from typing import Dict as typeDict, List as typeList, Optional as typeOptional, Any as typeAny
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in pathPath(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sysPath.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_fix_feats")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_fix_feats")
 
 from lib.orchestration_lib import setup_terminal, resolve_vault_and_workspace, get_logger, get_config
 

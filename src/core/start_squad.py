@@ -18,31 +18,29 @@ KEY PARAMETERS:
 - mcp_args: Dynamic arguments for the filesystem MCP server.
 """
 
-import sys
-from pathlib import Path
+from datetime import datetime as dtDatetime, timezone as dtTimezone
+from json import load as jsonLoad
+from os import environ as osEnviron, makedirs as osMakedirs
+from os.path import exists as osPathExists, join as osPathJoin
+from pathlib import Path as pathPath
+from sys import executable as sysExecutable, exit as sysExit
+from typing import Any as typeAny, List as typeList, Optional as typeOptional
 
-try:
-    import src.bootstrap as bootstrap
-    from src.lib.bootstrap import ensure_virtualenv, prepend_venv_bin, ensure_import_paths, get_venv_python
-except ImportError:
-    from lib.bootstrap import ensure_virtualenv, prepend_venv_bin, ensure_import_paths, get_venv_python
+from microservice_toolbox.utils.bootstrap import (
+    ensure_import_paths as toolboxEnsureImportPaths,
+    find_vault_root as toolboxFindVaultRoot,
+    get_venv_python as toolboxGetVenvPython,
+    prepend_venv_bin as toolboxPrependVenvBin,
+)
 
-# Ensure we are running inside the virtual environment
-script_dir = Path(__file__).resolve().parent
-vault_root_path = ensure_virtualenv(str(script_dir))
-prepend_venv_bin(vault_root_path)
-ensure_import_paths(script_dir, vault_root_path)
-_venv_python = get_venv_python(vault_root_path)
+# Resolve vault and local .venv interpreter paths
+script_dir = pathPath(__file__).resolve().parent
+vault_root_path = toolboxFindVaultRoot(str(script_dir))
+toolboxPrependVenvBin(vault_root_path)
+toolboxEnsureImportPaths(script_dir, vault_root_path)
+_venv_python = toolboxGetVenvPython(script_dir.parent.parent)
 vault_root = str(vault_root_path)
 workspace_root = str(vault_root_path.parent)
-
-from os import makedirs as osMakedirs, getenv as osGetenv, environ as osEnviron
-from json import load as jsonLoad
-from pathlib import Path as pathPath
-from os.path import join as osPathJoin, exists as osPathExists
-from sys import exit as sysExit, executable as sysExecutable, path as sysPath, stdout as sysStdout
-from datetime import datetime, timezone
-from typing import Any as typeAny, List as typeList, Optional as typeOptional
 
 from src.core.squad_env_setup import (
     check_environment_impl,
@@ -89,7 +87,7 @@ def log_session_event(message: str) -> None:
             logger.warning(f"Could not create session log directory: {e}")
             return
             
-    now_utc = datetime.now(timezone.utc)
+    now_utc = dtDatetime.now(dtTimezone.utc)
     log_file = osPathJoin(log_dir, f"session-{now_utc.strftime('%Y-%m-%d')}.log")
     timestamp = now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
     try:
@@ -384,7 +382,7 @@ def start_engine() -> None:
         asyncio.set_event_loop(loop)
 
     # --- Pre-Session Audits & Agent Sync (Coherent Integration) ---
-    active_mode = loop.run_until_complete(controller.get_active_mode())
+    loop.run_until_complete(controller.get_active_mode())
     
     unlock_core_kms()
     archive_strat_files()
@@ -540,7 +538,6 @@ def main():
     try:
         start_engine()
     except KeyboardInterrupt:
-        import sys
         print("\n\n👋 Daemon terminated. Exiting.")
         sysExit(0)
     except Exception as e:

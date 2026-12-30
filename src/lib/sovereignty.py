@@ -20,7 +20,7 @@ KEY PARAMETERS:
 """
 from os import W_OK as osWOk, access as osAccess, chmod as osChmod, walk as osWalk
 from os.path import relpath as osPathRelPath
-from pathlib import Path as pathlibPath
+from pathlib import Path as pathlibPath, PureWindowsPath as pathlibPureWindowsPath
 from re import (
     DOTALL as reDotall,
     IGNORECASE as reIgnorecase,
@@ -30,14 +30,6 @@ from re import (
     sub as reSub,
 )
 from typing import Dict as typeDict, Optional as typeOptional
-
-from lib.bootstrap import ensure_import_paths, ensure_virtualenv, prepend_venv_bin
-
-script_dir = pathlibPath(__file__).resolve().parent
-vault_root = ensure_virtualenv(str(script_dir))
-prepend_venv_bin(vault_root)
-
-ensure_import_paths(script_dir, vault_root)
 
 from lib.orchestration_lib import resolve_vault_and_workspace
 
@@ -149,16 +141,19 @@ class Sovereignty:
             if stripped_line.startswith("source_path:"):
                 raw_val = stripped_line.split(":", 1)[1].strip().strip("'\"")
                 if raw_val:
-                    norm_val = raw_val.replace("\\", "/")
-                    seg_parts = norm_val.split("/")
-                    is_drive = len(raw_val) >= 2 and raw_val[0].isalpha() and raw_val[1] == ":"
+                    pw = pathlibPureWindowsPath(raw_val)
+                    has_dot_seg = (
+                        raw_val == "."
+                        or raw_val.startswith(("./", ".\\"))
+                        or raw_val.endswith(("/.", "\\."))
+                        or "/./" in raw_val
+                        or "\\.\\" in raw_val
+                    )
                     if (
-                        raw_val.startswith("/")
-                        or raw_val.startswith("\\")
-                        or is_drive
+                        bool(pw.anchor)
                         or "://" in raw_val
-                        or ".." in seg_parts
-                        or "." in seg_parts
+                        or ".." in pw.parts
+                        or has_dot_seg
                     ):
                         self.log_error(
                             f"[{file_name}] Invalid frontmatter source_path '{raw_val}' "
@@ -221,10 +216,11 @@ class Sovereignty:
         links = reFindall(r'\[\[([^|\]]+)(?:\|[^\]]*)?\]\]', clean_content)
 
         for link in links:
-            clean_link = link.strip().replace("\\", "/")
+            raw_link = link.strip()
             # Strip anchor if present (e.g., filename#anchor -> filename)
-            if "#" in clean_link:
-                clean_link = clean_link.split("#", 1)[0]
+            if "#" in raw_link:
+                raw_link = raw_link.split("#", 1)[0]
+            clean_link = pathlibPureWindowsPath(raw_link).as_posix() if raw_link else ""
 
             link_stem = pathlibPath(clean_link).stem
             

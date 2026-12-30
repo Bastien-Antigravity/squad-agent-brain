@@ -17,26 +17,15 @@ KEY PARAMETERS:
 - target_vault: Optional target brain vault directory path.
 """
 
-import sys
-from pathlib import Path
-
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in Path(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-
-bootstrap_microservice(__file__, app_name="squad_agent_init_brain")
-
 from argparse import ArgumentParser as argparseArgumentParser
 from pathlib import Path as pathPath
 from re import sub as reSub
 from sys import exit as sysExit
 from typing import Optional as typeOptional
+
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
+
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_init_brain")
 
 from src.lib.orchestration_lib import resolve_vault_and_workspace, get_logger
 

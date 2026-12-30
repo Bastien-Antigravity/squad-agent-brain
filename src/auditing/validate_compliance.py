@@ -79,6 +79,7 @@ try:
         audit_tier2_flexible_logger_dynamism_impl,
         audit_tier2_toolbox_dynamism_impl,
         audit_toolbox_bypass_impl,
+        audit_top_level_sys_path_climbing_impl,
         audit_unit_test_isolation_impl,
         fix_go_mod_impl,
         is_external_local_path,
@@ -110,6 +111,7 @@ except ImportError:
         audit_tier2_flexible_logger_dynamism_impl,
         audit_tier2_toolbox_dynamism_impl,
         audit_toolbox_bypass_impl,
+        audit_top_level_sys_path_climbing_impl,
         audit_unit_test_isolation_impl,
         fix_go_mod_impl,
         is_external_local_path,
@@ -431,7 +433,13 @@ class ComplianceAuditor:
                     })
             elif filename in ("main.py", "app.py"):
                 has_bootstrap = any(
-                    ("bootstrap_microservice" in l or "src.bootstrap" in l) and not l.strip().startswith("#")
+                    (
+                        "init_microservice" in l
+                        or "toolboxInitMicroservice" in l
+                        or "bootstrap_microservice" in l
+                        or "src.bootstrap" in l
+                    )
+                    and not l.strip().startswith("#")
                     for l in lines
                 ) or "src/bootstrap" in str(file_path)
                 if not has_bootstrap:
@@ -439,7 +447,25 @@ class ComplianceAuditor:
                         "file": str(file_path),
                         "line": 1,
                         "rule": "UNBOOTSTRAPPED_ENTRYPOINT",
-                        "message": "Python entrypoint must invoke bootstrap_microservice(__file__, ...) from microservice_toolbox."
+                        "message": "Python entrypoint must invoke init_microservice(...) / bootstrap_microservice(__file__, ...) from microservice_toolbox."
+                    })
+            elif filename == "main.rs":
+                has_bootstrap = any("microservice_toolbox" in l and not l.strip().startswith("//") for l in lines)
+                if not has_bootstrap:
+                    violations.append({
+                        "file": str(file_path),
+                        "line": 1,
+                        "rule": "UNBOOTSTRAPPED_ENTRYPOINT",
+                        "message": "Rust entrypoint src/main.rs must initialize via microservice_toolbox::config::load_config(...)."
+                    })
+            elif filename == "main.cpp":
+                has_bootstrap = any("microservice_toolbox" in l and not l.strip().startswith("//") for l in lines)
+                if not has_bootstrap:
+                    violations.append({
+                        "file": str(file_path),
+                        "line": 1,
+                        "rule": "UNBOOTSTRAPPED_ENTRYPOINT",
+                        "message": "C++ entrypoint src/main.cpp must initialize via microservice_toolbox::config::LoadConfig(...)."
                     })
 
         # 1. Triple-Block Header Check (Non-test files with > 15 lines)
@@ -812,6 +838,20 @@ class ComplianceAuditor:
                     lines=lines,
                 )
             )
+            is_bootstrap_facade = (
+                filename in ("bootstrap.py", "validate_compliance.py")
+                or (filename == "__init__.py" and "bootstrap" in file_path.parts)
+                or (filename == "main.py" and "08-Squad-Agent" in file_path.parts)
+            )
+            is_zone2_scenario = "sandbox-testing" in file_path.parts and "02-Scenarios" in file_path.parts
+            if not is_library_repo and not is_host_orchestrator_repo and not is_bootstrap_facade and not is_zone2_scenario:
+                violations.extend(
+                    audit_top_level_sys_path_climbing_impl(
+                        file_path=file_path,
+                        content=content,
+                        lines=lines,
+                    )
+                )
 
         # 9. Python Granular Functional Import & camelCase Aliasing Check
         if ext == ".py" and not is_test_file and ((strict_imports and not is_host_orchestrator_repo) or "# strict:imports" in content[:500]):

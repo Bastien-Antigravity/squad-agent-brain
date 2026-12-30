@@ -208,6 +208,8 @@ private:
  * - {cap_name}: Capability block defining listen address and endpoints.
  */
 
+#include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -222,8 +224,15 @@ private:
 // -----------------------------------------------------------------------------
 
 int main(int argc, char** argv) {{
+    const char* envProfile = std::getenv("CONFIG_PROFILE");
+    const char* dockerEnv = std::getenv("DOCKER_ENV");
+    std::string profile = (envProfile && std::string(envProfile).size() > 0)
+        ? std::string(envProfile)
+        : ((dockerEnv && std::string(dockerEnv) == "true" && std::ifstream("production.yaml").good())
+            ? "production"
+            : "standalone");
     std::shared_ptr<microservice_toolbox::config::AppConfig> appConfig =
-        microservice_toolbox::config::LoadConfig("standalone", argc, argv);
+        microservice_toolbox::config::LoadConfig(profile, argc, argv);
     auto appLogger = appConfig ? appConfig->GetLogger() : nullptr;
     microservice_toolbox::wiretap::ConfigureFromConfig("{name}", *appConfig);
 

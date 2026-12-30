@@ -61,7 +61,8 @@ COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup
 
 ENV RUSTUP_HOME=/usr/local/rustup
 ENV CARGO_HOME=/usr/local/cargo
-ENV PATH="/usr/local/go/bin:/usr/local/cargo/bin:${PATH}"
+ENV VIRTUAL_ENV=/app/.venv
+ENV PATH="/app/.venv/bin:/usr/local/go/bin:/usr/local/cargo/bin:${PATH}"
 
 # Install compiled FFI shared libraries and ecosystem Python packages from builder stage
 COPY --from=go-builder /workspace/libunilog.so /usr/local/lib/libunilog.so
@@ -74,11 +75,13 @@ COPY --from=go-builder /workspace/universal-logger/unilog/python /tmp/unilog-pyt
 COPY --from=go-builder /workspace/distributed-config/distconf/python /tmp/distconf-python
 COPY --from=go-builder /workspace/safe-socket/safesock/python /tmp/safesock-python
 
-# Install service dependencies (filter private git URLs) and local ecosystem packages
+# Create isolated local .venv and install service + pinned ecosystem packages via python -m pip
 COPY requirements.txt .
-RUN grep -v "git+https://github.com/Bastien-Antigravity" requirements.txt > /tmp/requirements.txt && \
-    pip install --no-cache-dir --retries 5 --timeout 60 -r /tmp/requirements.txt && \
-    pip install --no-cache-dir /tmp/microservice-toolbox-python /tmp/unilog-python /tmp/distconf-python /tmp/safesock-python && \
+RUN python3 -m venv "$VIRTUAL_ENV" && \
+    grep -v "git+https://github.com/Bastien-Antigravity" requirements.txt > /tmp/requirements.txt && \
+    "$VIRTUAL_ENV/bin/python" -m pip install --no-cache-dir --upgrade pip setuptools wheel && \
+    "$VIRTUAL_ENV/bin/python" -m pip install --no-cache-dir --retries 5 --timeout 60 -r /tmp/requirements.txt && \
+    "$VIRTUAL_ENV/bin/python" -m pip install --no-cache-dir /tmp/microservice-toolbox-python /tmp/unilog-python /tmp/distconf-python /tmp/safesock-python && \
     rm -rf /tmp/requirements.txt /tmp/microservice-toolbox-python /tmp/unilog-python /tmp/distconf-python /tmp/safesock-python
 
 # Copy service source code (including VERSION.txt)
@@ -91,5 +94,5 @@ ENV LIBDISTCONF_PATH=/usr/local/lib/libdistconf.so
 ENV LIBSAFESOCKET_PATH=/usr/local/lib/libsafesocket.so
 
 # Set entrypoint
-ENTRYPOINT ["python", "main.py"]
+ENTRYPOINT ["/app/.venv/bin/python", "main.py"]
 CMD ["squad-agent", "--daemon"]

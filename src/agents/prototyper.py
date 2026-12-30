@@ -18,7 +18,7 @@ KEY PARAMETERS:
 
 # -----------------------------------------------------------------------------
 
-from typing import Any
+from typing import Any as typeAny
 from src.agents.base_agent import BaseAgent
 from src.interfaces import SquadEventBus
 
@@ -29,7 +29,7 @@ class PrototyperAgent(BaseAgent):
     Prototyper agent daemon. Specialised in generating boilerplate templates,
     one-off scripts, and layout mocks.
     """
-    def __init__(self, *, config: Any, logger: Any, pg_pool: Any, event_bus: SquadEventBus):
+    def __init__(self, *, config: typeAny, logger: typeAny, pg_pool: typeAny, event_bus: SquadEventBus):
         super().__init__(
             role_name="prototyper",
             prompt_file="13-Prototyper/Prompt-Prototyper.md",

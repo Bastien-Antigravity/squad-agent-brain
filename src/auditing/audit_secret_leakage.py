@@ -657,7 +657,7 @@ class SecretLeakAuditor:
             if candidate.suffix.lower() in BINARY_OR_ARCHIVE_SUFFIXES or ".min." in candidate.name:
                 continue
             try:
-                rel_str = str(candidate.relative_to(target_repo)).replace("\\", "/")
+                rel_str = candidate.relative_to(target_repo).as_posix()
             except ValueError:
                 rel_str = candidate.name
 

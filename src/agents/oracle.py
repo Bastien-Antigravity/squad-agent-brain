@@ -18,8 +18,8 @@ KEY PARAMETERS:
 
 # -----------------------------------------------------------------------------
 
-import asyncio
-from typing import Any, Dict, List
+from asyncio import get_running_loop as asyncioGetRunningLoop
+from typing import Any as typeAny, Dict as typeDict
 from src.agents.base_agent import BaseAgent
 from src.interfaces import SquadEventBus
 
@@ -68,7 +68,7 @@ class OracleAgent(BaseAgent):
 
     # -----------------------------------------------------------------------------
 
-    def __init__(self, *, config: Any, logger: Any, pg_pool: Any, event_bus: SquadEventBus):
+    def __init__(self, *, config: typeAny, logger: typeAny, pg_pool: typeAny, event_bus: SquadEventBus):
         super().__init__(
             role_name="oracle",
             prompt_file="00-Oracle/Prompt-Chronos-Oracle.md",
@@ -82,7 +82,7 @@ class OracleAgent(BaseAgent):
 
     # -----------------------------------------------------------------------------
 
-    async def execute_tool(self, name: str, args: Dict[str, Any]) -> str:
+    async def execute_tool(self, name: str, args: typeDict[str, typeAny]) -> str:
         """Dynamic tool execution handler for Oracle strategic capabilities."""
         if name == "query_strategic_decisions":
             category = args.get("category", "")
@@ -104,7 +104,7 @@ class OracleAgent(BaseAgent):
         """Queries 01-Strategic-Nexus.strategic_decisions in PostgreSQL."""
         if not self.pool:
             return "PostgreSQL connection pool is not available."
-        loop = asyncio.get_running_loop()
+        loop = asyncioGetRunningLoop()
         def db_query():
             conn = self.pool.getconn()
             try:
@@ -139,7 +139,7 @@ class OracleAgent(BaseAgent):
         """Searches the Anti-Backlog for previously settled/rejected architectural topics."""
         if not self.pool:
             return "PostgreSQL connection pool is not available."
-        loop = asyncio.get_running_loop()
+        loop = asyncioGetRunningLoop()
         def db_query():
             conn = self.pool.getconn()
             try:
@@ -169,7 +169,7 @@ class OracleAgent(BaseAgent):
         """Records a strategic milestone into PostgreSQL and broadcasts over NATS."""
         # 1. Insert into PostgreSQL "01-Strategic-Nexus".strategic_logs
         if self.pool:
-            loop = asyncio.get_running_loop()
+            loop = asyncioGetRunningLoop()
             def db_insert():
                 conn = self.pool.getconn()
                 try:

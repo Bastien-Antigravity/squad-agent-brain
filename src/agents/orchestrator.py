@@ -19,6 +19,7 @@ KEY PARAMETERS:
 """
 
 from asyncio import get_running_loop as asyncioGetRunningLoop
+from pathlib import PureWindowsPath as pathPureWindowsPath
 from typing import Any as typeAny, Dict as typeDict, Optional as typeOptional
 
 from src.interfaces import SquadEventBus
@@ -81,7 +82,7 @@ class OrchestratorAgent(BaseAgent):
         """Queries PostgreSQL 09-RAG-Engine codebase graph for distinct inbound consumers of a file."""
         if self.pool is None or not rel_or_name:
             return None
-        clean_path = rel_or_name.replace("\\", "/").lstrip("./")
+        clean_path = pathPureWindowsPath(rel_or_name).as_posix().lstrip("./")
         active_brain = (
             (self.current_task_context or {}).get("target_brain_id")
             or self.target_brain_id

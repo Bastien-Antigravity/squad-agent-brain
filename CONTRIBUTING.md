@@ -1,86 +1,80 @@
 ---
-microservice: obsidian-brain
+microservice: squad-agent-brain
 type: documentation
 status: active
 tags:
-- '#service/obsidian-brain'
+- '#service/squad-agent-brain'
 - '#type/documentation'
 - '#state/active'
 - '#zone/3-fleet'
 ---
-# 🤝 Contributing to 08-Squad-Agent
+# 🤝 Contributing to 08-Squad-Agent (`squad-agent-brain`)
 
 Welcome to the **Engine Room** of the Bastien-Antigravity AI Squad and Knowledge Management System.
 
-Follow these guidelines when adding new automation scripts, commands, or AI client wrappers to this codebase.
+All Python coding rules (Triple-Block headers, 95-dash dividers, granular camelCase stdlib/external imports, local `.venv` execution, and portable `pathlib` path handling) are defined authoritatively in [[07-Core-KMS/Role-Prompts/03-Developer/Squad/Python-Integration-Specialist]] — do not duplicate those rules here.
 
 ---
 
 ## 🛠️ Adding a New CLI Command
 
-All CLI command modules are stored in the [src/commands/](src/commands) directory.
+Place new CLI command modules in the matching themed package under `src/` (`src/auditing/`, `src/core/`, `src/fleet/`, `src/lifecycle/`, or `src/maintenance/`).
 
-### 1. Implementation Checklist
-- **Shebang & UTF-8**: Start the file with:
-  ```python
-  #!/usr/bin/env python
-  # coding:utf-8
-  ```
-- **Triple-Block Header**: Include the mandatory module docstring:
-  ```python
-  """
-  ESSENTIAL PROCESS:
-  [Description of what the command does]
-  
-  DATA FLOW:
-  1. [Step 1: Input]
-  2. [Step 2: Core Processing]
-  3. [Step 3: Output]
-  
-  KEY PARAMETERS:
-  - [param]: [description]
-  """
-  ```
-- **DRY Bootstrapping**: Import and run the standard virtualenv bootstrap logic:
-  ```python
-  from pathlib import Path
-  from lib.bootstrap import ensure_virtualenv, prepend_venv_bin, ensure_import_paths
-  
-  script_dir = Path(__file__).resolve().parent
-  vault_root_path = ensure_virtualenv(str(script_dir))
-  prepend_venv_bin(vault_root_path)
-  ensure_import_paths(script_dir, vault_root_path)
-  ```
-- **Logging & Config**: Load the ecosystem configuration and UniLog logger using the library layer:
-  ```python
-  from lib.orchestration_lib import get_logger, get_config
-  config = get_config()
-  logger = get_logger("MyCommandName")
-  ```
-- **Entrypoint**: Wrap the execution in a parameter-less `def main():` function and add a standard execution guard:
-  ```python
-  def main():
-      # Your logic here
-      pass
-      
-  if __name__ == '__main__':
-      main()
-  ```
+### 1. Bootstrapping & Entrypoint Pattern
+Rely on `08-Squad-Agent/.venv` and `microservice_toolbox.utils.bootstrap.bootstrap_microservice` (never climb upward with manual `sys.path` loops or call legacy `lib.bootstrap.ensure_virtualenv`):
 
-### 2. Router Integration
-Add your new command to the `COMMANDS_MAP` dictionary in [main.py](main.py):
 ```python
-COMMANDS_MAP = {
-    # ...
-    "my-new-command": "my_new_command"
-}
+#!/usr/bin/env python
+# coding:utf-8
+
+"""
+ESSENTIAL PROCESS:
+[Concise description of what the command does]
+
+DATA FLOW:
+1. [Input]
+2. [Processing]
+3. [Output]
+
+KEY PARAMETERS:
+- [param]: [description]
+"""
+
+from pathlib import Path as pathPath
+
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+bootstrap_microservice(__file__, app_name="squad_agent_my_command")
+
+from src.lib.orchestration_lib import get_config, get_logger
+
+# -----------------------------------------------------------------------------------------------
+
+
+def main() -> None:
+    config = get_config()
+    logger = get_logger("MyCommand")
+    logger.info(f"MyCommand : initialized (version {config.get_version()})")
+
+
+if __name__ == "__main__":
+    main()
 ```
+
+### 2. Router Integration & Verification
+1. Register the CLI alias in `COMMANDS_MAP` inside [main.py](main.py) and update the command table in [README.md](README.md).
+2. Add unit tests under `tests/`.
+3. Verify strictly inside the local `.venv`:
+   ```bash
+   cd 08-Squad-Agent
+   make setup   # first time or when requirements.txt changes
+   make verify  # runs ruff, validate_compliance.py, and pytest inside .venv
+   ```
 
 ---
 
 ## 🤖 Adding a New AI Client Wrapper
 
-AI client wrappers are stored inside the [src/clients/](src/clients) directory.
+AI client wrappers live under `src/clients/`.
 
-1. Implement the client's API connection and session management logic.
-2. Register the client inside the `CLIENTS` mapping in `registry.py` to make it accessible to `squad-agent`.
+1. Implement the client's API connection and session management logic adhering to [[07-Core-KMS/Role-Prompts/03-Developer/Squad/Python-Integration-Specialist]].
+2. Register the client inside the `CLIENTS` mapping in `src/clients/registry.py`.

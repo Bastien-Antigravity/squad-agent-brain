@@ -351,24 +351,52 @@ RUN apk add --no-cache ca-certificates tzdata git build-base
 
 WORKDIR /{name}
 
+ENV VIRTUAL_ENV="/{name}/.venv" \\
+    PATH="/{name}/.venv/bin:${{PATH}}"
+
 # Install compiled libunilog.so and pinned ecosystem Python packages from builder stage
 COPY --from=go-builder /workspace/libunilog.so /usr/local/lib/libunilog.so
 COPY --from=go-builder /workspace/microservice-toolbox/python /tmp/microservice-toolbox/python
 COPY --from=go-builder /workspace/universal-logger/unilog/python /tmp/unilog-python
 
-# Install service dependencies and pinned ecosystem packages
+# Create isolated local .venv and install service + pinned ecosystem packages via python -m pip
 COPY requirements.txt .
-RUN grep -v "git+https://github.com/Bastien-Antigravity" requirements.txt > /tmp/requirements.txt && \\
-    pip install --no-cache-dir --retries 5 --timeout 60 -r /tmp/requirements.txt && \\
-    pip install --no-cache-dir /tmp/microservice-toolbox/python /tmp/unilog-python && \\
+RUN python3 -m venv "$VIRTUAL_ENV" && \\
+    grep -v "git+https://github.com/Bastien-Antigravity" requirements.txt > /tmp/requirements.txt && \\
+    "$VIRTUAL_ENV/bin/python" -m pip install --no-cache-dir --upgrade pip setuptools wheel && \\
+    "$VIRTUAL_ENV/bin/python" -m pip install --no-cache-dir --retries 5 --timeout 60 -r /tmp/requirements.txt && \\
+    "$VIRTUAL_ENV/bin/python" -m pip install --no-cache-dir /tmp/microservice-toolbox/python /tmp/unilog-python && \\
     rm -rf /tmp/requirements.txt /tmp/microservice-toolbox /tmp/unilog-python
 
 # Copy service source
 COPY . .
 
-ENTRYPOINT ["python3", "main.py"]
+ENTRYPOINT ["/{name}/.venv/bin/python", "main.py"]
 """
     create_file(target_dir / "Dockerfile", dockerfile, dry_run)
+    if lang == "python":
+        dockerignore = """.git
+.github
+.gitignore
+.dockerignore
+Dockerfile
+docker-compose.yml
+.DS_Store
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+*.log
+dist/
+build/
+target/
+"""
+        create_file(target_dir / ".dockerignore", dockerignore, dry_run)
 
     # 2. docker-compose.yml (Local fragment)
     compose_yml = f"""services:
@@ -395,21 +423,44 @@ networks:
 
     # 3. AGENTS.md
     if lang == "go":
-        test_cmd = "go test -v ./..."
-        build_cmd = f"go build -o bin/{name} ./cmd/{name}"
-        run_cmd = f"./bin/{name}"
+        commands_block = f"""# Build binary
+go build -o bin/{name} ./cmd/{name}
+
+# Run tests
+go test -v ./...
+
+# Run service locally
+./bin/{name}"""
     elif lang == "python":
-        test_cmd = "pytest"
-        build_cmd = "pip install -r requirements.txt"
-        run_cmd = "python3 main.py"
+        commands_block = """# Create local .venv, stage FFI libraries, and install dependencies
+make setup
+
+# Run unit tests using local .venv only
+make test
+
+# Run lint, compliance, and unit tests
+make verify
+
+# Run service locally using local .venv
+make run"""
     elif lang == "cpp":
-        test_cmd = "make test"
-        build_cmd = "make build"
-        run_cmd = f"./bin/{name}"
+        commands_block = f"""# Build binary
+make build
+
+# Run tests
+make test
+
+# Run service locally
+./bin/{name}"""
     else:
-        test_cmd = "cargo test"
-        build_cmd = "cargo build"
-        run_cmd = f"./target/debug/{name}"
+        commands_block = f"""# Build binary
+cargo build
+
+# Run tests
+cargo test
+
+# Run service locally
+./target/debug/{name}"""
 
     agents_md = f"""# AGENTS.md: {name}
 
@@ -423,28 +474,17 @@ networks:
 
 ## Key Build & Test Commands
 ```bash
-# Build binary
-{build_cmd}
-
-# Run tests
-{test_cmd}
-
-# Run service locally
-{run_cmd}
+{commands_block}
 ```
 
 ## AI Development & Integration Guidelines
-1. **Bootstrap Ritual & Cold-Path Fail-Fast Validation**: Initialized using `toolbox_bootstrap.BootstrapService("{name}")` (Go), `load_config` / `bootstrap_microservice` (Python/Rust), or `LoadConfig` (C++). Validate configuration and `VERSION.txt` once at boot and fail fast on missing requirements; downstream hot paths MUST trust pre-validated `AppConfig` string values without redundant re-checks or locks (checking optionality only for genuinely optional parameters).
-2. **Dynamic Port Resolution & Zero Silent Fallback**: Always use `appConfig.GetListenAddr("{cap_name}")` / `GetCapability("{cap_name}", &cap)`. NEVER hardcode IPs (`127.0.0.1`, `0.0.0.0`), port numbers, or `"0.0.1"` fallbacks. (`VERSION.txt` is the sole version source; zero runtime `APP_VERSION`/`SERVICE_VERSION` overrides.)
-3. **Encrypted Secrets**: Sensitive values stored in configurations must remain encrypted as `ENC(...)` tokens until runtime decryption via `appConfig.DecryptSecret()`.
-4. **Canonical Log Levels (`flexible-logger`)**: Use only the 12 canonical levels from `flexible-logger/src/models/level.go` (`NOTSET=0`, `DEBUG=1`, `STREAM=2`, `INFO=3`, `LOGON=4`, `LOGOUT=5`, `TRADE=6`, `SCHEDULE=7`, `REPORT=8`, `WARNING=9`, `ERROR=10`, `CRITICAL=11`); only `ERROR`/`CRITICAL` persist to TimescaleDB via `watchdog-agent`.
-5. **Header Ritual**: All source files MUST begin with the standard Triple-Block header (`ESSENTIAL PROCESS`, `DATA FLOW`, `KEY PARAMETERS`).
-6. **Section Dividers**: Use appropriate dividers (`// -----------------------------------------------------------------------------`) between exported methods and major sections.
-7. **Dynamic Fleet Hot-Reloading**: Microservices must register `OnLiveConfUpdate` / `on_live_conf_update` to dynamically reload configuration changes without restarting the daemon process.
-8. **Service Specification, OpenMFE & Authoritative Exchange Contracts Standard**:
-   - Register declarative `ServiceSpec` + `Contracts` (`ExchangeContract[]`) during bootstrap using `spec.PublishWithLifecycle` (Go), `spec.publish_with_lifecycle` (Python), `spec::publish_with_lifecycle` (Rust), or `SpecPublisher::PublishWithLifecycle` (C++, with `contracts.hpp` / `contracts.h` for C ABI) with infinite resilience (`MaxRetries: -1`) and non-blocking execution.
-   - HTTP services MUST expose `GET /api/v1/contracts` (`ContractsEnvelope`) built from live runtime routes and embedded schemas, and OpenMFE components (`mfe.js`) MUST use `BastienMFEElement` + `window.BastienMFEContracts` inside `.openmfe-tabs-bar` (`div[3]`) without fabricating mock schemas or using brittle `?v=` CSS query strings.
-9. **Real-Time Transport WireTap & Dynamic Topology (`> L3` Ready)**: `BootstrapService` (Go) and `init_microservice` / `configure_from_config` (Python) automatically bind the lock-free WireTap transport telemetry engine (`microservice-toolbox/go/pkg/wiretap`, `microservice_toolbox/wiretap.py`) to `safe-socket`, gRPC (`teleremote`, `notification`, `network`), and NATS (`messaging`). Combined with `spec.PublishWithLifecycle`, this microservice (`L2`, `L3`, or `> L3` / `L4+`) and its live edges and segregated channels are synthesized automatically on `web-interface` (`src/router/mesh_topology.go`) with zero hardcoded topology changes in `web-interface`.
+1. **Authoritative Coding Standards**: Follow `07-Core-KMS/Role-Prompts/03-Developer/Squad/` (for Python: `Python-Integration-Specialist.md` — granular camelCase external imports, local `.venv` via `make setup`/`make verify`, and `pathlib.Path` / `.as_posix()` / `PureWindowsPath` for portable filesystem paths without manual `.replace("\\\\", "/")` or `os.sep`).
+2. **Bootstrap Ritual & Cold-Path Fail-Fast Validation**: Initialized using `toolbox_bootstrap.BootstrapService("{name}")` (Go), `bootstrap_microservice` / `load_config` (Python), `load_config` (Rust), or `LoadConfig` (C++). Validate configuration and `VERSION.txt` once at boot and fail fast on missing requirements; downstream hot paths MUST trust pre-validated `AppConfig` string values without redundant re-checks or locks.
+3. **Dynamic Port Resolution & Zero Silent Fallback**: Always use `appConfig.GetListenAddr("{cap_name}")` / `GetCapability("{cap_name}", &cap)`. NEVER hardcode IPs (`127.0.0.1`, `0.0.0.0`), port numbers, or `"0.0.1"` fallbacks (`VERSION.txt` is the sole version source).
+4. **Encrypted Secrets**: Sensitive values stored in configurations must remain encrypted as `ENC(...)` tokens until runtime decryption via `appConfig.DecryptSecret()`.
+5. **Canonical Log Levels (`flexible-logger`)**: Use only the 12 canonical levels (`NOTSET`, `DEBUG`, `STREAM`, `INFO`, `LOGON`, `LOGOUT`, `TRADE`, `SCHEDULE`, `REPORT`, `WARNING`, `ERROR`, `CRITICAL`); only `ERROR`/`CRITICAL` persist to TimescaleDB via `watchdog-agent`.
+6. **Header Ritual & Section Dividers**: Begin all non-test source files with the Triple-Block header (`ESSENTIAL PROCESS`, `DATA FLOW`, `KEY PARAMETERS`) and separate methods/sections with standard horizontal dividers.
+7. **Dynamic Fleet Hot-Reloading, ServiceSpec, Exchange Contracts & WireTap**: Register `OnLiveConfUpdate` / `on_live_conf_update`, publish declarative `ServiceSpec` + `Contracts` via `PublishWithLifecycle` / `publish_with_lifecycle`, expose `GET /api/v1/contracts`, and wire `wiretap` transport telemetry via `microservice-toolbox`.
 """
     create_file(target_dir / "AGENTS.md", agents_md, dry_run)
 
@@ -824,6 +864,133 @@ clean:
 """
         create_file(target_dir / "Makefile", makefile, dry_run)
 
+    elif lang == "python":
+        makefile = f"""VERSION := $(strip $(shell cat VERSION.txt))
+$(if $(VERSION),,$(error VERSION.txt is missing or empty))
+
+VENV_DIR := .venv
+REQ_FILE ?= requirements.txt
+ifeq ($(OS),Windows_NT)
+\tVENV_PYTHON := $(VENV_DIR)/Scripts/python.exe
+\tSYS_PYTHON ?= python
+else
+\tVENV_PYTHON := $(VENV_DIR)/bin/python
+\tSYS_PYTHON ?= python3
+endif
+
+.PHONY: all version setup build-lib check-venv test run verify clean
+
+all: verify
+
+version:
+\t@echo $(VERSION)
+
+check-venv:
+\t@if [ ! -f "$(VENV_PYTHON)" ]; then \\
+\t\techo "ERROR: Local virtual environment (.venv) not found in $(CURDIR). Run 'make setup' first." >&2; \\
+\t\texit 1; \\
+\tfi
+\t@"$(VENV_PYTHON)" -c "import pathlib, sys; expected = pathlib.Path('$(VENV_DIR)').resolve(); active = pathlib.Path(sys.prefix).resolve(); assert active == expected, f'Expected venv {{expected}}, active {{active}}'" || {{ \\
+\t\techo "ERROR: Interpreter '$(VENV_PYTHON)' is not bound to $(CURDIR)/$(VENV_DIR). Run 'make setup' to recreate it." >&2; \\
+\t\texit 1; \\
+\t}}
+
+setup: build-lib
+\t@echo "Setting up local virtual environment for {name} (version $(VERSION))..."
+\t@if [ ! -f "$(VENV_PYTHON)" ]; then \\
+\t\t$(SYS_PYTHON) -m venv "$(VENV_DIR)"; \\
+\tfi
+\t"$(VENV_PYTHON)" -m pip install --upgrade pip setuptools wheel
+\t"$(VENV_PYTHON)" -m pip install -r "$(REQ_FILE)"
+
+build-lib:
+\t@echo "Ensuring shared ecosystem CGO libraries in $(HOME)/.bastien/lib..."
+\t@mkdir -p "$(HOME)/.bastien/lib"
+\t@OS=$$(uname -s); \\
+\tcase "$$OS" in \\
+\t\tDarwin) EXT="dylib" ;; \\
+\t\tMINGW*|MSYS*|CYGWIN*|Windows_NT) EXT="dll" ;; \\
+\t\t*) EXT="so" ;; \\
+\tesac; \\
+\tif [ -f "fleet-ffi.lock" ]; then \\
+\t\tset -a; . ./fleet-ffi.lock; set +a; \\
+\tfi; \\
+\tensure_lib() {{ \\
+\t\trepo="$$1"; lib="$$2"; pkg="$$3"; sibdir="$$4"; sha="$$5"; \\
+\t\tdest="$(HOME)/.bastien/lib/$${{lib}}.$${{EXT}}"; \\
+\t\tif [ -f "$$dest" ]; then \\
+\t\t\techo "  [OK] $$dest already present"; \\
+\t\t\treturn 0; \\
+\t\tfi; \\
+\t\tfor prefix in ".." "../.."; do \\
+\t\t\tif [ -d "$${{prefix}}/$$repo" ]; then \\
+\t\t\t\tif [ ! -f "$${{prefix}}/$$sibdir/$${{lib}}.$${{EXT}}" ] && [ -f "$${{prefix}}/$$repo/Makefile" ]; then \\
+\t\t\t\t\t$(MAKE) -C "$${{prefix}}/$$repo" build-lib; \\
+\t\t\t\tfi; \\
+\t\t\t\tif [ -f "$${{prefix}}/$$sibdir/$${{lib}}.$${{EXT}}" ]; then \\
+\t\t\t\t\tcp -f "$${{prefix}}/$$sibdir/$${{lib}}.$${{EXT}}" "$$dest"; \\
+\t\t\t\t\t[ -f "$${{prefix}}/$$sibdir/$${{lib}}.h" ] && cp -f "$${{prefix}}/$$sibdir/$${{lib}}.h" "$(HOME)/.bastien/lib/$${{lib}}.h" || true; \\
+\t\t\t\t\techo "  [OK] Staged $$dest from sibling $${{prefix}}/$$repo"; \\
+\t\t\t\t\treturn 0; \\
+\t\t\t\tfi; \\
+\t\t\tfi; \\
+\t\tdone; \\
+\t\tif [ -z "$$sha" ]; then \\
+\t\t\techo "ERROR: missing pinned SHA for $$repo in fleet-ffi.lock" >&2; \\
+\t\t\texit 1; \\
+\t\tfi; \\
+\t\ttmp_dir=$$(mktemp -d); \\
+\t\ttrap 'rm -rf "$$tmp_dir"' EXIT; \\
+\t\techo "  [CI] Building $$lib from Bastien-Antigravity/$$repo@$$sha..."; \\
+\t\tgit init "$$tmp_dir/$$repo"; \\
+\t\tgit -C "$$tmp_dir/$$repo" fetch --depth 1 "https://github.com/Bastien-Antigravity/$${{repo}}.git" "$$sha"; \\
+\t\tgit -C "$$tmp_dir/$$repo" checkout FETCH_HEAD; \\
+\t\t(cd "$$tmp_dir/$$repo" && GOWORK=off CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" go build -buildmode=c-shared -o "$$dest" "$$pkg"); \\
+\t\tif [ "$$OS" = "Darwin" ]; then \\
+\t\t\tinstall_name_tool -id "@rpath/$${{lib}}.dylib" "$$dest" 2>/dev/null || true; \\
+\t\tfi; \\
+\t\trm -rf "$$tmp_dir"; \\
+\t\ttrap - EXIT; \\
+\t}}; \\
+\tensure_lib "universal-logger" "libunilog" "./src/cgo_bridge" "universal-logger/libunilog" "$$UNIVERSAL_LOGGER_SHA"; \\
+\tensure_lib "distributed-config" "libdistconf" "./cmd/libdistconf" "distributed-config/distconf/libdistconf" "$$DISTRIBUTED_CONFIG_SHA"
+
+test: check-venv
+\t@echo "Running tests for {name} (version $(VERSION))..."
+\t"$(VENV_PYTHON)" -m pytest tests/
+
+run: check-venv
+\t"$(VENV_PYTHON)" main.py
+
+verify: check-venv
+\t@echo "Verifying {name} (lint, compliance, unit tests)..."
+\t@if "$(VENV_PYTHON)" -c "import ruff" 2>/dev/null; then \\
+\t\t"$(VENV_PYTHON)" -m ruff check --select F811,F821 .; \\
+\telse \\
+\t\tRUFF_BIN=$$$$("$(VENV_PYTHON)" -c "import pathlib, shutil, sys; b = pathlib.Path(sys.base_prefix) / ('Scripts/ruff.exe' if sys.platform == 'win32' else 'bin/ruff'); sys.stdout.write(str(b) if b.is_file() else (shutil.which('ruff') or ''))"); \\
+\t\tif [ -z "$$RUFF_BIN" ]; then \\
+\t\t\techo "ERROR: ruff is not installed in $(VENV_DIR). Run 'make setup' first." >&2; \\
+\t\t\texit 1; \\
+\t\tfi; \\
+\t\t"$$RUFF_BIN" check --select F811,F821 .; \\
+\tfi
+\t@for cand in "../obsidian-brain/08-Squad-Agent" "../../obsidian-brain/08-Squad-Agent" "../08-Squad-Agent"; do \\
+\t\tif [ -f "$$cand/src/auditing/validate_compliance.py" ]; then \\
+\t\t\tif [ -f "$$cand/.venv/Scripts/python.exe" ]; then SQ_PY="$$cand/.venv/Scripts/python.exe"; \\
+\t\t\telif [ -f "$$cand/.venv/bin/python" ]; then SQ_PY="$$cand/.venv/bin/python"; \\
+\t\t\telse echo "ERROR: Missing Squad Agent .venv at $$cand/.venv. Run 'make -C $$cand setup' first." >&2; exit 1; fi; \\
+\t\t\tPYTHONPATH="$$cand" "$$SQ_PY" "$$cand/src/auditing/validate_compliance.py" --strict-imports --strict-lean .; \\
+\t\t\tbreak; \\
+\t\tfi; \\
+\tdone
+\t$(MAKE) test
+
+clean:
+\t@echo "Cleaning cache and bytecode..."
+\t@rm -rf __pycache__ src/**/__pycache__ tests/__pycache__ .pytest_cache .ruff_cache dist/ build/ *.egg-info
+"""
+        create_file(target_dir / "Makefile", makefile, dry_run)
+
     # 7. quick-overview/ human onboarding
     qo_dir = target_dir / "quick-overview"
     create_file(qo_dir / "Architecture-Overview.md", f"# Architecture Overview: {name}\n\nHigh-level component overview for human readers.\n", dry_run)
@@ -907,11 +1074,15 @@ updates:
 .DS_Store
 *.log
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
 target/
 bin/
 dist/
+build/
 """
     create_file(target_dir / ".gitignore", gi_content, dry_run)
 # -----------------------------------------------------------------------------------------------

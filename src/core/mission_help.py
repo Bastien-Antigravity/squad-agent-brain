@@ -5,28 +5,21 @@ ESSENTIAL PROCESS: Mission Help - Displays a cheat sheet of missions, personas, 
 DATA FLOW: Prints static help content to the terminal to assist the user in AI squad delegation.
 KEY PARAMETERS: None
 """
-import os
-import sys
-from pathlib import Path
-from lib.bootstrap import ensure_virtualenv, prepend_venv_bin, ensure_import_paths
+from typing import Optional as typeOptional
 
-script_dir = Path(__file__).resolve().parent
-vault_root = ensure_virtualenv(str(script_dir))
-prepend_venv_bin(vault_root)
-
-ensure_import_paths(script_dir, vault_root)
-
+import src.bootstrap as bootstrap
 from lib.orchestration_lib import setup_terminal
+
 setup_terminal()
 
-from typing import Optional
-
+# -----------------------------------------------------------------------------------------------
 # ### COMPONENT CLASS ###
+
 
 class MissionHelper:
     Name: str = "MissionHelper"
 
-    def __init__(self, config: Optional[object] = None, logger: Optional[object] = None) -> None:
+    def __init__(self, config: typeOptional[object] = None, logger: typeOptional[object] = None) -> None:
         self.config = config
         self.logger = logger
 

@@ -18,8 +18,8 @@ KEY PARAMETERS:
 - port: Network bind port number.
 """
 
-import time
-import grpc
+from grpc import aio as grpcAio
+from time import time as timeTime
 from src.grpc_control import squad_control_pb2, squad_control_pb2_grpc
 
 # -----------------------------------------------------------------------------
@@ -37,12 +37,12 @@ class SquadControlServiceImpl(squad_control_pb2_grpc.SquadControlServiceServicer
 
     async def GetStatus(self, request, context):
         status = await self.controller.get_status()
-        ver = status.get("version") or (self.controller.config.get_version() if hasattr(self.controller, "config") and hasattr(self.controller.config, "get_version") else getattr(self.controller, "version", ""))
+        ver = status.get("version") or self.controller.config.get_version()
         return squad_control_pb2.GetStatusResponse(
             healthy=status.get("healthy", True),
             status=status.get("status", "running"),
             version=ver,
-            timestamp=status.get("timestamp", int(time.time()))
+            timestamp=status.get("timestamp", int(timeTime()))
         )
 
     # -----------------------------------------------------------------------------
@@ -53,13 +53,13 @@ class SquadControlServiceImpl(squad_control_pb2_grpc.SquadControlServiceServicer
             return squad_control_pb2.RunCommandResponse(
                 success=success,
                 message=message,
-                timestamp=int(time.time())
+                timestamp=int(timeTime())
             )
         except Exception as e:
             return squad_control_pb2.RunCommandResponse(
                 success=False,
                 message=str(e),
-                timestamp=int(time.time())
+                timestamp=int(timeTime())
             )
 
     # -----------------------------------------------------------------------------
@@ -98,7 +98,7 @@ def get_grpc_server():
 async def start_grpc_server(controller, ip, port, logger):
     """Initializes and starts the asynchronous Squad Control gRPC server."""
     global _grpc_server
-    _grpc_server = grpc.aio.server()
+    _grpc_server = grpcAio.server()
     squad_control_pb2_grpc.add_SquadControlServiceServicer_to_server(
         SquadControlServiceImpl(controller, logger), _grpc_server
     )

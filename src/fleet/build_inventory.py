@@ -88,6 +88,13 @@ class InventoryBuilder:
             if name in manual_overrides:
                 over = manual_overrides[name]
                 exclude = over.get("exclude_from_compliance", False)
+                if not exclude and self._is_knowledge_base(repo_path=raw_path, workspace_root=self.workspace_root):
+                    has_active_runtime = any(
+                        (raw_path / marker).is_file()
+                        for marker in ("main.py", "go.mod", "Cargo.toml", "Dockerfile")
+                    )
+                    if not has_active_runtime:
+                        exclude = True
                 source = "manual"
             else:
                 exclude = self._is_knowledge_base(repo_path=raw_path, workspace_root=self.workspace_root)

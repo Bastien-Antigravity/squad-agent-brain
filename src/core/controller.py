@@ -17,26 +17,24 @@ KEY PARAMETERS:
   - logger:   UniLog logger instance.
 """
 
-import sys
-import time
-import asyncio
-from pathlib import Path
-from typing import Dict, Any, List, Optional
+from asyncio import (
+    Task as asyncioTask,
+    create_subprocess_exec as asyncioCreateSubprocessExec,
+    create_task as asyncioCreateTask,
+    get_running_loop as asyncioGetRunningLoop,
+    run as asyncioRun,
+    subprocess as asyncioSubprocess,
+)
 from json import dumps as jsonDumps
+from pathlib import Path as pathPath
+from sys import argv as sysArgv, executable as sysExecutable
+from time import time as timeTime
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in Path(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_controller")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_controller")
 
-from microservice_toolbox.logger import ensure_safe_logger
 from interfaces import Command, MemoryStore
 from lib.pg_pool import ensure_fleet_error_schema, get_pg_pool, list_fleet_incidents, resolve_schema_name
 from lib.memory import ShortTermMemory, PostgresMemoryStore, RAGMemoryStore, DualLayerMemoryStore
@@ -51,20 +49,20 @@ class CommandController(Command):
 
     Name = "CommandController"
 
-    def __init__(self, *, config: Any, logger: Any):
+    def __init__(self, *, config: typeAny, logger: typeAny):
         self.config = config
-        self.logger = ensure_safe_logger(logger)
+        self.logger = logger
         self.schema = resolve_schema_name(__file__)
         self.pool = get_pg_pool(config=self.config, logger=self.logger)
         if self.pool:
             ensure_fleet_error_schema(self.pool, self.logger)
-        self.incident_healer: Optional[Any] = None
-        self._telegram_menu: Optional[Any] = None
+        self.incident_healer: typeOptional[typeAny] = None
+        self._telegram_menu: typeOptional[typeAny] = None
         self._background_tasks: set = set()
-        self.agents: List[Any] = []
-        self.agent_states: Dict[str, str] = {}
+        self.agents: typeList[typeAny] = []
+        self.agent_states: typeDict[str, str] = {}
         self.grpc_ready: bool = True
-        self.repo_root = Path(__file__).resolve().parent.parent.parent
+        self.repo_root = pathPath(__file__).resolve().parent.parent.parent
         caps = (self.config.data or {}).get("capabilities") or {}
         squad_cap = caps.get("squad_agent") or {}
         self.brain_id = squad_cap.get("target_brain_id") or "obsidian-brain"
@@ -74,14 +72,14 @@ class CommandController(Command):
 
     # -----------------------------------------------------------------------------------------------
 
-    def register_background_task(self, task: asyncio.Task, name: str = "background_task") -> None:
+    def register_background_task(self, task: asyncioTask, name: str = "background_task") -> None:
         """
         Retains a strong reference to a background asyncio Task per ecosystem concurrency standards
         and logs any unhandled exception upon completion.
         """
         self._background_tasks.add(task)
 
-        def _on_done(done_task: asyncio.Task) -> None:
+        def _on_done(done_task: asyncioTask) -> None:
             self._background_tasks.discard(done_task)
             if done_task.cancelled():
                 return
@@ -95,7 +93,7 @@ class CommandController(Command):
 
     # -----------------------------------------------------------------------------------------------
 
-    async def start_and_supervise_agents(self, agents: List[Any]) -> int:
+    async def start_and_supervise_agents(self, agents: typeList[typeAny]) -> int:
         """
         Starts collaborative agent daemons with explicit lifecycle state tracking
         ('starting' -> 'ready' | 'failed') and readiness verification.
@@ -126,7 +124,7 @@ class CommandController(Command):
 
     # -----------------------------------------------------------------------------------------------
 
-    def _setup_notification_client(self) -> Optional[Any]:
+    def _setup_notification_client(self) -> typeOptional[typeAny]:
         """Dynamically initializes NotificationClient from microservice-toolbox."""
         try:
             from microservice_toolbox.notification import NotificationClient
@@ -214,8 +212,8 @@ class CommandController(Command):
         channel: str,
         session_id: str,
         user_msg: str,
-        task_context: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        task_context: typeOptional[typeDict[str, typeAny]] = None,
+    ) -> typeDict[str, typeAny]:
         """
         Receives user input from a synchronous client/CLI facade, persists the user turn,
         hydrates short-term and semantic RAG context, and dispatches onto the Squad Event Bus.
@@ -235,7 +233,7 @@ class CommandController(Command):
             if self.brain_id and self.brain_id not in ("obsidian-brain", "root", "main")
             else "bastien-antigravity.squad.chat"
         )
-        payload_data: Dict[str, Any] = {
+        payload_data: typeDict[str, typeAny] = {
             "sender": "user",
             "channel": channel,
             "session_id": session_id,
@@ -249,11 +247,11 @@ class CommandController(Command):
         try:
             if hasattr(self, "event_bus") and self.event_bus:
                 try:
-                    loop = asyncio.get_running_loop()
+                    loop = asyncioGetRunningLoop()
                     pub_task = loop.create_task(self.event_bus.publish(target_topic, payload_data))
                     self.register_background_task(pub_task, name=f"publish:{session_id}")
                 except RuntimeError:
-                    asyncio.run(self.event_bus.publish(target_topic, payload_data))
+                    asyncioRun(self.event_bus.publish(target_topic, payload_data))
                 dispatched = True
             else:
                 from src.messaging import LocalEventBus
@@ -282,7 +280,7 @@ class CommandController(Command):
 
     # -----------------------------------------------------------------------------------------------
 
-    async def get_status(self) -> Dict[str, Any]:
+    async def get_status(self) -> typeDict[str, typeAny]:
         """Checks Squad daemon layer health including gRPC and agent readiness states."""
         failed_agents = [r for r, state in self.agent_states.items() if state == "failed"]
         is_healthy = bool(self.grpc_ready) and len(failed_agents) == 0
@@ -291,7 +289,7 @@ class CommandController(Command):
             "healthy": is_healthy,
             "status": status_label,
             "version": self.version,
-            "timestamp": int(time.time()),
+            "timestamp": int(timeTime()),
             "brain_id": self.brain_id,
             "grpc_ready": self.grpc_ready,
             "agent_states": dict(self.agent_states)
@@ -331,7 +329,7 @@ class CommandController(Command):
         except Exception as e:
             return False, str(e)
 
-    def list_commands(self) -> List[Dict[str, Any]]:
+    def list_commands(self) -> typeList[typeDict[str, typeAny]]:
         """Returns a list of available subcommands, descriptions, and REST allowlist flags."""
         from main import COMMANDS_MAP
         from src.rest.rest_handler import SAFE_REST_COMMANDS
@@ -381,7 +379,7 @@ class CommandController(Command):
 
     # -----------------------------------------------------------------------------------------------
 
-    def list_brains(self) -> List[Dict[str, Any]]:
+    def list_brains(self) -> typeList[typeDict[str, typeAny]]:
         """Lists the primary brain and all discovered domain brains or external repositories."""
         from src.agents.workspace_discovery import (
             discover_registered_domain_workspaces,
@@ -392,7 +390,7 @@ class CommandController(Command):
         central_vault, central_ws = resolve_vault_and_workspace(__file__)
         central_ws_resolved = central_ws.resolve()
         primary_id = self.brain_id or "obsidian-brain"
-        brains: List[Dict[str, Any]] = [
+        brains: typeList[typeDict[str, typeAny]] = [
             {
                 "brain_id": primary_id,
                 "workspace_path": str(central_ws_resolved),
@@ -432,13 +430,13 @@ class CommandController(Command):
 
     # -----------------------------------------------------------------------------------------------
 
-    async def reload_domain_brains(self) -> Dict[str, Any]:
+    async def reload_domain_brains(self) -> typeDict[str, typeAny]:
         """Dynamically discovers and starts any newly added domain agents without restarting the daemon."""
         from src.core.start_squad import discover_domain_agents
         from src.lib.orchestration_lib import resolve_vault_and_workspace
 
         central_vault, central_ws = resolve_vault_and_workspace(__file__)
-        added_keys: List[str] = []
+        added_keys: typeList[str] = []
         bus = getattr(self, "event_bus", None)
         if bus is not None:
             existing_pairs = {
@@ -478,7 +476,7 @@ class CommandController(Command):
             "total_agents": len(self.agents),
         }
 
-    async def run_subcommand_async(self, cmd_name: str, args: List[str]) -> tuple[bool, str]:
+    async def run_subcommand_async(self, cmd_name: str, args: typeList[str]) -> tuple[bool, str]:
         """Triggers a subcommand in a non-blocking background task."""
         if cmd_name == "squad-agent":
             return False, "Cannot trigger squad-agent asynchronously (already running)."
@@ -488,14 +486,14 @@ class CommandController(Command):
             return False, f"Unknown command: {cmd_name}"
 
         async def _task():
-            cmd = [sys.executable, "main.py", cmd_name]
+            cmd = [sysExecutable, "main.py", cmd_name]
             if args:
                 cmd.extend(args)
             try:
-                proc = await asyncio.create_subprocess_exec(
+                proc = await asyncioCreateSubprocessExec(
                     *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
+                    stdout=asyncioSubprocess.PIPE,
+                    stderr=asyncioSubprocess.STDOUT,
                     cwd=str(self.repo_root)
                 )
                 await proc.wait()
@@ -508,13 +506,13 @@ class CommandController(Command):
                 self.logger.error(f"Failed to run subcommand {cmd_name}: {e}")
                 await self.dispatch_alert("CRITICAL", f"Subcommand '{cmd_name}' execution exception: {e}", "squad", "cli")
 
-        sub_task = asyncio.create_task(_task())
+        sub_task = asyncioCreateTask(_task())
         self.register_background_task(sub_task, name=f"subcommand:{cmd_name}")
         return True, f"Subcommand {cmd_name} triggered successfully in the background."
 
     # -----------------------------------------------------------------------------------------------
 
-    def run_subcommand(self, *, cmd_name: str, args: List[str]) -> Dict[str, Any]:
+    def run_subcommand(self, *, cmd_name: str, args: typeList[str]) -> typeDict[str, typeAny]:
         """Runs a direct sub-command script dynamically routing via controller."""
         self.logger.info("{0} : Routing subcommand '{1}' with args {2}".format(self.Name, cmd_name, args))
         
@@ -525,8 +523,8 @@ class CommandController(Command):
             if not module_path:
                 return {"status": "error", "message": "Unknown command: {0}".format(cmd_name)}
 
-            old_argv = sys.argv
-            sys.argv = [sys.argv[0]] + args
+            old_argv = list(sysArgv)
+            sysArgv[:] = [sysArgv[0]] + args
             try:
                 module = importlib.import_module("src.{0}".format(module_path))
                 if hasattr(module, "main"):
@@ -535,7 +533,7 @@ class CommandController(Command):
                 else:
                     result = {"status": "error", "message": "Subcommand has no main function."}
             finally:
-                sys.argv = old_argv
+                sysArgv[:] = old_argv
             return result
         except Exception as e:
             self.logger.error("{0} : Error running subcommand: {1}".format(self.Name, e))
@@ -543,12 +541,12 @@ class CommandController(Command):
 
     # -----------------------------------------------------------------------------------------------
 
-    async def get_chat_history(self, session_id: str, brain_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    async def get_chat_history(self, session_id: str, brain_id: typeOptional[str] = None) -> typeList[typeDict[str, typeAny]]:
         """Retrieves squad chat logs from Postgres or in-memory memory store as fallback."""
         import json
         active_brain = brain_id or self.brain_id
         if self.pool:
-            loop = asyncio.get_running_loop()
+            loop = asyncioGetRunningLoop()
             def db_query():
                 conn = self.pool.getconn()
                 try:
@@ -599,8 +597,8 @@ class CommandController(Command):
         self,
         session_id: str,
         message: str,
-        brain_id: Optional[str] = None,
-        task_context: Optional[Dict[str, Any]] = None,
+        brain_id: typeOptional[str] = None,
+        task_context: typeOptional[typeDict[str, typeAny]] = None,
     ) -> None:
         """Saves a user message and publishes it to EventBus to trigger agents."""
         # 1. Save to in-memory memory store
@@ -611,7 +609,7 @@ class CommandController(Command):
 
         # 2. Save user turn to PostgreSQL if pool exists
         if self.pool:
-            loop = asyncio.get_running_loop()
+            loop = asyncioGetRunningLoop()
             def db_insert():
                 conn = self.pool.getconn()
                 try:
@@ -631,7 +629,7 @@ class CommandController(Command):
         # 3. Publish to SquadEventBus or LocalEventBus
         try:
             target_topic = f"bastien-antigravity.{brain_id}.squad.chat" if brain_id and brain_id not in ("obsidian-brain", "root", "main") else "bastien-antigravity.squad.chat"
-            payload_data: Dict[str, Any] = {
+            payload_data: typeDict[str, typeAny] = {
                 "sender": "user",
                 "session_id": session_id,
                 "content": message,
@@ -650,7 +648,7 @@ class CommandController(Command):
 
     # -----------------------------------------------------------------------------------------------
 
-    def attach_telegram_menu(self, menu: Any) -> None:
+    def attach_telegram_menu(self, menu: typeAny) -> None:
         """Registers the active Telegram MenuManager for reactive incident menu rebuilds."""
         self._telegram_menu = menu
 
@@ -662,7 +660,7 @@ class CommandController(Command):
             except Exception as e:
                 self.logger.warning(f"{self.Name} : Could not refresh Telegram menu ({e}).")
 
-    def list_incidents(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_incidents(self, limit: int = 50) -> typeList[typeDict[str, typeAny]]:
         """Lists recent fleet incidents tracked by AutoRepairCoordinator or TimescaleDB."""
         if self.incident_healer:
             return self.incident_healer.list_incidents(limit=limit)
@@ -670,7 +668,7 @@ class CommandController(Command):
             return list_fleet_incidents(self.pool, self.logger, brain_id=self.brain_id, limit=limit)
         return []
 
-    def get_incident(self, incident_id: str) -> Optional[Dict[str, Any]]:
+    def get_incident(self, incident_id: str) -> typeOptional[typeDict[str, typeAny]]:
         """Retrieves a single fleet incident record by ID."""
         if self.incident_healer:
             return self.incident_healer.get_incident(incident_id)
@@ -680,25 +678,25 @@ class CommandController(Command):
                     return item
         return None
 
-    async def approve_incident(self, incident_id: str) -> tuple[bool, Dict[str, Any]]:
+    async def approve_incident(self, incident_id: str) -> tuple[bool, typeDict[str, typeAny]]:
         """Applies an approved AutoRepair proposal and triggers Watchdog service restart."""
         if not self.incident_healer:
             return False, {"error": "AutoRepair coordinator is not initialized."}
         return await self.incident_healer.approve_incident(incident_id)
 
-    async def reject_incident(self, incident_id: str, reason: str = "") -> tuple[bool, Dict[str, Any]]:
+    async def reject_incident(self, incident_id: str, reason: str = "") -> tuple[bool, typeDict[str, typeAny]]:
         """Marks an AutoRepair incident proposal as rejected."""
         if not self.incident_healer:
             return False, {"error": "AutoRepair coordinator is not initialized."}
         return await self.incident_healer.reject_incident(incident_id, reason=reason)
 
-    async def resolve_incident(self, incident_id: str, note: str = "") -> tuple[bool, Dict[str, Any]]:
+    async def resolve_incident(self, incident_id: str, note: str = "") -> tuple[bool, typeDict[str, typeAny]]:
         """Marks an AutoRepair incident manually resolved without restarting services."""
         if not self.incident_healer:
             return False, {"error": "AutoRepair coordinator is not initialized."}
         return await self.incident_healer.resolve_incident(incident_id, note=note)
 
-    def get_autorepair_status(self) -> Dict[str, Any]:
+    def get_autorepair_status(self) -> typeDict[str, typeAny]:
         """Returns runtime AutoRepair enable/disable status, capabilities, and metrics."""
         if not self.incident_healer:
             return {"enabled": False, "initialized": False, "paused_reason": "AutoRepair coordinator is not initialized."}
@@ -706,7 +704,7 @@ class CommandController(Command):
         status["initialized"] = True
         return status
 
-    def set_autorepair_enabled(self, enabled: bool, reason: str = "", auto_apply: Optional[bool] = None) -> Dict[str, Any]:
+    def set_autorepair_enabled(self, enabled: bool, reason: str = "", auto_apply: typeOptional[bool] = None) -> typeDict[str, typeAny]:
         """Enables or disables AutoRepair real-time triage dynamically on the fly."""
         if not self.incident_healer:
             return {"enabled": False, "initialized": False, "error": "AutoRepair coordinator is not initialized."}
@@ -714,7 +712,7 @@ class CommandController(Command):
         status["initialized"] = True
         return status
 
-    def unfreeze_autorepair_service(self, service_name: str, brain_id: Optional[str] = None) -> Dict[str, Any]:
+    def unfreeze_autorepair_service(self, service_name: str, brain_id: typeOptional[str] = None) -> typeDict[str, typeAny]:
         """Resets 3-strike circuit breaker freeze for a service."""
         if not self.incident_healer:
             return {"error": "AutoRepair coordinator is not initialized."}
@@ -725,8 +723,8 @@ class CommandController(Command):
     def execute(self, *args, **kwargs) -> None:
         """Implements Command interface to run a quick mock verification check."""
         mock_msg = "test message"
-        if len(sys.argv) > 1:
-            mock_msg = " ".join(sys.argv[1:])
+        if len(sysArgv) > 1:
+            mock_msg = " ".join(sysArgv[1:])
 
         res = self.process_message(channel="CLI_MOCK", session_id="test_session", user_msg=mock_msg)
         self.logger.info(jsonDumps(res, indent=2))

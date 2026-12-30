@@ -132,11 +132,13 @@ class TestScaffoldIntegration(unittest.TestCase):
         # 1. Mandatory Files
         expected_files = [
             svc_dir / "Dockerfile",
+            svc_dir / ".dockerignore",
             svc_dir / "docker-compose.yml",
             svc_dir / "AGENTS.md",
             svc_dir / "AI-Session-State.md",
             svc_dir / "README.md",
             svc_dir / "VERSION.txt",
+            svc_dir / "Makefile",
             svc_dir / ".gitignore",
             svc_dir / "main.py",
             svc_dir / "requirements.txt",
@@ -151,10 +153,17 @@ class TestScaffoldIntegration(unittest.TestCase):
         for f in expected_files:
             self.assertTrue(f.exists(), f"Mandatory Python file missing: {f}")
 
-        # Pure Python should NOT have a Makefile
-        self.assertFalse((svc_dir / "Makefile").exists())
+        # Python scaffold must provide standard local-.venv Makefile & compliant AGENTS.md
+        makefile_text = (svc_dir / "Makefile").read_text(encoding="utf-8")
+        for target in ("setup:", "check-venv:", "test:", "run:", "verify:"):
+            self.assertIn(target, makefile_text)
+        agents_text = (svc_dir / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("make setup", agents_text)
+        self.assertIn("make verify", agents_text)
+        self.assertNotIn("pip install -r requirements.txt", agents_text)
+        self.assertNotIn("python3 main.py", agents_text)
 
-        # 2. Python Syntax AST Validation
+        # 2. Python Syntax AST & Full Strict Compliance Validation
         py_files = list(svc_dir.rglob("*.py"))
         self.assertGreaterEqual(len(py_files), 5, "Should have generated at least 5 Python files")
         for py_path in py_files:
@@ -165,14 +174,24 @@ class TestScaffoldIntegration(unittest.TestCase):
             except SyntaxError as e:
                 self.fail(f"Syntax error in scaffolded Python file {py_path}: {e}")
 
-        # 3. Dockerfile Multi-Stage & Internal Toolbox Installation Validation
+        from src.auditing.validate_compliance import ComplianceAuditor
+
+        auditor = ComplianceAuditor(workspace_root=self.workspace_tmp)
+        violations = auditor.audit_path(svc_dir, strict_imports=True, strict_lean=True)
+        self.assertEqual(
+            violations,
+            [],
+            f"Scaffolded Python repo failed strict compliance:\n{auditor.format_report(violations)}",
+        )
+
+        # 3. Dockerfile Multi-Stage & Isolated .venv Installation Validation
         dockerfile = (svc_dir / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("FROM golang:1.26-alpine AS go-builder", dockerfile)
         self.assertIn("FROM python:3.12-alpine", dockerfile)
         self.assertIn("libunilog.so", dockerfile)
         self.assertIn("COPY fleet-ffi.lock /workspace/fleet-ffi.lock", dockerfile)
         self.assertIn("GOWORK=off", dockerfile)
-        self.assertIn("pip install --no-cache-dir /tmp/microservice-toolbox/python /tmp/unilog-python", dockerfile)
+        self.assertIn('"$VIRTUAL_ENV/bin/python" -m pip install --no-cache-dir /tmp/microservice-toolbox/python /tmp/unilog-python', dockerfile)
         self.assertTrue((svc_dir / "fleet-ffi.lock").exists())
 
         # 4. YAML Validation

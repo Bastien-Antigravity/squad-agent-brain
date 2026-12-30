@@ -4,161 +4,121 @@
 """
 ESSENTIAL PROCESS:
 Root-level environment bootstrapper and singleton manager for 08-Squad-Agent.
-Sets up system path, redirects virtualenv execution, and instantiates the application 
-configuration loader and the UniLog logging engine exactly once.
+Enforces local .venv execution, detects daemon vs single-shot CLI mode dynamically,
+and initializes AppConfig, UniLog, trace, and WireTap via microservice-toolbox init_microservice.
 
 DATA FLOW:
-1. Resolves workspace and virtualenv paths.
-2. Directs execution to the virtualenv Python interpreter.
-3. Loads production or standalone YAML configuration profile via microservice-toolbox.
-4. Spawns the UniLog logger singleton and sets it on the config handle.
+1. Captures caller CWD (BASTIEN_CALLER_CWD) and enforces 08-Squad-Agent/.venv pre-import.
+2. Classifies daemon subcommands vs single-shot CLI utilities dynamically.
+3. Delegates configuration, UniLog, trace, and WireTap initialization to init_microservice.
 
 KEY PARAMETERS:
 - config: Singleton AppConfig instance.
+- config_data: Underlying configuration dictionary.
 - logger: Singleton UniLog logger instance.
 """
 
-import sys
-from os import environ as osEnviron
+from os import environ as osEnviron, execl as osExecl, name as osName
 from pathlib import Path as pathPath
+from sys import (
+    argv as sysArgv,
+    base_prefix as sysBasePrefix,
+    exit as sysExit,
+    prefix as sysPrefix,
+    stderr as sysStderr,
+)
 
 # -----------------------------------------------------------------------------------------------
-# 1. Path & Virtual Environment Bootstrapping
-# Inject microservice-toolbox path dynamically so we can import bootstrap_microservice
-_self_dir = pathPath(__file__).resolve()
-_toolbox_env = pathPath(sys.path[0]).parent if "MICROSERVICE_TOOLBOX_PATH" in sys.path else None
-_workspace_root = None
-for parent in [_self_dir] + list(_self_dir.parents):
-    if (parent / "microservice-toolbox").exists():
-        _workspace_root = parent
-        break
-    if (parent / "Bastien-Antigravity" / "microservice-toolbox").exists():
-        _workspace_root = parent / "Bastien-Antigravity"
-        break
-if not _workspace_root:
-    for p in [pathPath.cwd()] + list(pathPath.cwd().parents):
-        if (p / "microservice-toolbox").exists():
-            _workspace_root = p
-            break
-        if (p / "Bastien-Antigravity" / "microservice-toolbox").exists():
-            _workspace_root = p / "Bastien-Antigravity"
-            break
-if not _workspace_root:
-    _workspace_root = _self_dir.parent.parent.parent.parent.parent
+# 1. Caller CWD Capture & Local Virtual Environment Guard (Pre-Import)
+# -----------------------------------------------------------------------------------------------
+osEnviron.setdefault("BASTIEN_CALLER_CWD", str(pathPath.cwd()))
 
-_toolbox_path = _workspace_root / "microservice-toolbox" / "python"
-if _toolbox_path.exists() and str(_toolbox_path) not in sys.path:
-    sys.path.insert(0, str(_toolbox_path))
-
-osEnviron["BASTIEN_CALLER_CWD"] = str(pathPath.cwd())
-from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-bootstrap_microservice(__file__, app_name="squad_agent")
+_repo_root = pathPath(__file__).resolve().parent.parent.parent
+_venv_dir = _repo_root / ".venv"
+if pathPath(sysPrefix).resolve() != _venv_dir.resolve():
+    _venv_py = (_venv_dir / "Scripts" / "python.exe") if osName == "nt" else (_venv_dir / "bin" / "python")
+    if _venv_py.is_file() and osEnviron.get("_BASTIEN_VENV_REEXEC") != str(_venv_dir.resolve()):
+        osEnviron["_BASTIEN_VENV_REEXEC"] = str(_venv_dir.resolve())
+        osEnviron.pop("PYTHONPATH", None)
+        osExecl(str(_venv_py), str(_venv_py), *sysArgv)
+    if not (pathPath(sysPrefix) != pathPath(sysBasePrefix) and (_venv_dir / "pyvenv.cfg").is_file()):
+        sysStderr.write(
+            f"ERROR [squad_agent]: Local Python virtual environment not found or incomplete at {_venv_dir}. "
+            "Run 'make setup' first.\n"
+        )
+        sysExit(1)
 
 # -----------------------------------------------------------------------------------------------
-# 2. Singleton Instantiation (Config & Logger)
-from microservice_toolbox.config.loader import load_config as toolboxLoadConfig
-from microservice_toolbox.logger import UniLog as toolboxUniLog
+# 2. Dynamic Daemon vs Single-Shot CLI Classification & Canonical Toolbox Startup
+# -----------------------------------------------------------------------------------------------
+from microservice_toolbox import init_microservice as toolboxInitMicroservice
 
-# Scan argv to determine the profile without running a full CLI parser
-_profile = None
-for i in range(1, len(sys.argv) - 1):
-    if sys.argv[i] == "--profile":
-        _profile = sys.argv[i + 1]
+_DAEMON_SUBCOMMANDS = frozenset({"squad_agent", "controller", "discord_client"})
+
+_cli_profile = None
+for _idx in range(1, len(sysArgv) - 1):
+    if sysArgv[_idx] == "--profile":
+        _cli_profile = sysArgv[_idx + 1]
         break
-    elif sys.argv[i] == "-p" and sys.argv[i + 1] in ("standalone", "production", "docker", "local", "staging"):
-        _profile = sys.argv[i + 1]
+    if sysArgv[_idx] == "-p" and sysArgv[_idx + 1] in ("standalone", "production", "docker", "local", "staging"):
+        _cli_profile = sysArgv[_idx + 1]
         break
 
-_OFFLINE_CLI_COMMANDS = frozenset({
-    "audit_ports",
-    "audit_dead_code",
-    "audit_architecture",
-    "audit_toolbox",
-    "fleet_audit",
-    "brain_health_audit",
-    "validate_compliance",
-    "build_inventory",
-    "fleet_init_update",
-    "hardening_yaml",
-    "joint_audit_purger",
-    "preflight_check",
-    "close_mission",
-    "convert_agents",
-    "debloat_audit",
-    "ensure_frontmatter",
-    "eval_agent",
-    "fleet_commander",
-    "mission_help",
-    "persona_extractor",
-    "check_coherence",
-    "map_feats",
-    "fix_feats",
-    "fleet_version",
-    "bump_version",
-    "checkpoint",
-    "format_compliance",
-})
-
-# Determine app_name matching the command name argument on native hosts, or canonical
-# service slug in Docker daemon containers for safe-socket auto-hello mTLS cert matching.
-_app_name = "squad_agent"
 _cmd_slug = ""
-if len(sys.argv) >= 2:
-    # First argument is the subcommand when routing through main.py
-    cmd_arg = sys.argv[1].replace("-", "_").lower()
-    if cmd_arg != "main.py" and not cmd_arg.startswith("_"):
-        _cmd_slug = cmd_arg
-        _app_name = f"squad_agent_{cmd_arg}"
-if osEnviron.get("DOCKER_ENV") == "true" and _cmd_slug not in _OFFLINE_CLI_COMMANDS:
+if len(sysArgv) >= 2:
+    _first_arg = sysArgv[1]
+    _entry_name = pathPath(sysArgv[0]).name if sysArgv and sysArgv[0] else ""
+    if _entry_name == "main.py" or (
+        not _first_arg.startswith("-")
+        and not _first_arg.endswith(".py")
+        and "/" not in _first_arg
+        and "\\" not in _first_arg
+    ):
+        _cand = _first_arg.replace("-", "_").lower()
+        if _cand != "main.py" and not _cand.startswith("_"):
+            _cmd_slug = _cand
+
+_is_daemon_cmd = _cmd_slug in _DAEMON_SUBCOMMANDS
+if osEnviron.get("DOCKER_ENV") == "true" and _is_daemon_cmd:
     _app_name = "squad-agent"
+elif _cmd_slug:
+    _app_name = f"squad_agent_{_cmd_slug}"
+else:
+    _app_name = "squad_agent"
 
-if not _profile:
-    _env_profile = osEnviron.get("CONFIG_PROFILE", "").strip()
-    _is_docker = osEnviron.get("DOCKER_ENV") == "true"
-    _service_root = _self_dir.parent.parent.parent
-    if _cmd_slug in _OFFLINE_CLI_COMMANDS:
-        _profile = "standalone"
-    elif _env_profile in ("standalone", "production", "staging", "test"):
-        _profile = _env_profile
-    elif _is_docker and (_service_root / "production.yaml").exists():
-        _profile = "production"
-    else:
-        _profile = "standalone"
+_profile = _cli_profile if _cli_profile else (None if _is_daemon_cmd else "standalone")
 
-# Load configuration exactly once
-config = toolboxLoadConfig(_profile, input_args=[])
-config_data = config.data
-
-# Setup UniLog exactly once (offline CLI commands default to 'minimal' to avoid socket stalls)
-_json_mode = "--json" in sys.argv or "-j" in sys.argv
+_json_mode = "--json" in sysArgv or "-j" in sysArgv
 if _json_mode:
     _lvl = "warning"
-elif "-v" in sys.argv or "--verbose" in sys.argv:
+elif "-v" in sysArgv or "--verbose" in sysArgv:
     _lvl = "debug"
 else:
-    _lvl = "info"
-_config_handle = getattr(config, "_handle", 0) or 0
-_explicit_logger_profile = osEnviron.get("APP_LOGGER_PROFILE") or osEnviron.get("LOGGER_PROFILE")
+    _lvl = None
+
+_explicit_logger_profile = (osEnviron.get("APP_LOGGER_PROFILE") or osEnviron.get("LOGGER_PROFILE") or "").strip()
 if _explicit_logger_profile:
     _logger_profile = _explicit_logger_profile
-elif _cmd_slug in _OFFLINE_CLI_COMMANDS:
+elif not _is_daemon_cmd:
     _logger_profile = "minimal"
     osEnviron.setdefault("LOGGER_PROFILE", "minimal")
 else:
-    _logger_profile = "standard"
+    _logger_profile = None
 
-logger = toolboxUniLog(
-    app_name=_app_name,
+config, logger = toolboxInitMicroservice(
+    _app_name,
     config_profile=_profile,
     logger_profile=_logger_profile,
     log_level=_lvl,
-    config_handle=_config_handle
+    file_path=__file__,
+    input_args=[],
 )
-config.set_logger(logger)
+config_data = config.data
 
 if config is None:
     raise RuntimeError("08-Squad-Agent bootstrap failed to initialize configuration")
 if logger is None:
     raise RuntimeError("08-Squad-Agent bootstrap failed to initialize UniLog logger")
+
 
 

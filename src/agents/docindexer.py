@@ -19,15 +19,15 @@ KEY PARAMETERS:
 - event_bus: SquadEventBus pub/sub provider.
 """
 
-import os
-import time
-import urllib.request
 from json import dumps as jsonDumps, loads as jsonLoads
-from pathlib import Path
-from typing import Any, Dict, Optional
+from os import environ as osEnviron
+from pathlib import Path as pathlibPath
+from time import sleep as timeSleep
+from typing import Any as typeAny, Dict as typeDict
+from urllib.request import Request as urllibRequest
 
-from microservice_toolbox.conn_manager.manager import NetworkManager
-from microservice_toolbox.utils.bootstrap import find_vault_root
+from microservice_toolbox.conn_manager.manager import NetworkManager as toolboxNetworkManager
+from microservice_toolbox.utils.bootstrap import find_vault_root as toolboxFindVaultRoot
 from src.agents.base_agent import BaseAgent
 from src.interfaces import SquadEventBus
 
@@ -75,7 +75,7 @@ class DocIndexerAgent(BaseAgent):
     and metadata cataloging across partitioned multi-tenant brains.
     """
 
-    def __init__(self, *, config: Any, logger: Any, pg_pool: Any, event_bus: SquadEventBus):
+    def __init__(self, *, config: typeAny, logger: typeAny, pg_pool: typeAny, event_bus: SquadEventBus):
         super().__init__(
             role_name="docindexer",
             prompt_file="10-DocIndexer/Prompt-DocIndexer.md",
@@ -87,38 +87,33 @@ class DocIndexerAgent(BaseAgent):
         self.tools.extend([index_brain_document, purge_brain_index, scan_and_index_local_vault])
         self.Name = "DocIndexer"
         raw_target = (
-            os.environ.get("TARGET_BRAIN_ID") or 
-            os.environ.get("BRAIN_ID")
+            osEnviron.get("TARGET_BRAIN_ID") or 
+            osEnviron.get("BRAIN_ID")
         )
-        if not raw_target and hasattr(self.config, "get_capability"):
+        if not raw_target:
             cap = self.config.get_capability("squad_agent")
             if isinstance(cap, dict):
                 raw_target = cap.get("target_brain_id")
         self.target_brain_id = raw_target if isinstance(raw_target, str) and raw_target.strip() else None
 
-        raw_root = None
-        if hasattr(self.config, "common") and isinstance(self.config.common, dict):
-            raw_root = self.config.common.get("name")
-        elif hasattr(self.config, "data") and isinstance(self.config.data, dict):
-            raw_root = self.config.data.get("common", {}).get("name")
+        raw_root = self.config.common.get("name") if isinstance(self.config.common, dict) else None
         if not raw_root:
-            raw_root = os.environ.get("ROOT_BRAIN_ID")
+            raw_root = osEnviron.get("ROOT_BRAIN_ID")
         self.root_brain_id = raw_root if isinstance(raw_root, str) and raw_root.strip() else "obsidian-brain"
-        self.net_manager = NetworkManager(max_retries=3, base_delay_ms=200, max_delay_ms=2000, backoff=2.0, jitter=0.1, logger=self.logger)
+        self.net_manager = toolboxNetworkManager(max_retries=3, base_delay_ms=200, max_delay_ms=2000, backoff=2.0, jitter=0.1, logger=self.logger)
 
     # -----------------------------------------------------------------------------
 
     def _resolve_rag_rest_url(self) -> str:
         """Dynamically resolves RAG Engine REST endpoint from ecosystem configuration."""
-        if hasattr(self.config, "get_rest_addr"):
-            addr = self.config.get_rest_addr("rag_engine")
-            if addr:
-                return f"http://{addr}"
+        addr = self.config.get_rest_addr("rag_engine")
+        if isinstance(addr, str) and addr.strip():
+            return f"http://{addr}"
         raise ValueError("Capability 'rag_engine' REST address unresolvable from configuration")
 
     # -----------------------------------------------------------------------------
 
-    async def execute_tool(self, name: str, args: Dict[str, Any]) -> str:
+    async def execute_tool(self, name: str, args: typeDict[str, typeAny]) -> str:
         """Dispatches DocIndexer specific tools with fallback to BaseAgent."""
         if name == "index_brain_document":
             brain_id = args.get("brain_id") or self.target_brain_id
@@ -141,7 +136,7 @@ class DocIndexerAgent(BaseAgent):
             brain_id = args.get("brain_id") or self.target_brain_id
             if not brain_id:
                 return "Error: Missing required 'brain_id' parameter. Specify target brain partition."
-            local_dir = args.get("local_vault_dir") or str(find_vault_root("."))
+            local_dir = args.get("local_vault_dir") or str(toolboxFindVaultRoot("."))
             return self._scan_and_index_directory(brain_id, local_dir)
 
         return await super().execute_tool(name, args)
@@ -150,6 +145,8 @@ class DocIndexerAgent(BaseAgent):
 
     def _index_document_remote(self, brain_id: str, rel_path: str, content: str, title: str) -> str:
         """Sends document to central RAG REST endpoint for indexing with resilient retry."""
+        from urllib.request import urlopen as urllibUrlopen
+
         url = f"{self._resolve_rag_rest_url()}/api/v1/index/document"
         payload = jsonDumps({
             "brain_id": brain_id,
@@ -157,10 +154,10 @@ class DocIndexerAgent(BaseAgent):
             "content": content,
             "title": title
         }).encode("utf-8")
-        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+        req = urllibRequest(url, data=payload, headers={"Content-Type": "application/json"})
         for attempt in range(self.net_manager.max_retries):
             try:
-                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                with urllibUrlopen(req, timeout=10.0) as resp:
                     data = jsonLoads(resp.read().decode("utf-8"))
                     if data.get("success"):
                         return f"Successfully indexed '{rel_path}' into brain '{brain_id}' ({data.get('chunks_indexed', 0)} chunks)"
@@ -169,7 +166,7 @@ class DocIndexerAgent(BaseAgent):
                 if attempt < self.net_manager.max_retries - 1:
                     delay = self.net_manager.get_next_delay(attempt)
                     self.logger.debug(f"{self.Name} : Index document retry {attempt+1} in {delay:.2f}s ({e})")
-                    time.sleep(delay)
+                    timeSleep(delay)
                 else:
                     return f"Error connecting to RAG Engine REST service at {url}: {e}"
         return f"Error connecting to RAG Engine REST service at {url}: Max retries reached"
@@ -178,12 +175,14 @@ class DocIndexerAgent(BaseAgent):
 
     def _purge_brain_remote(self, brain_id: str) -> str:
         """Sends purge request to central RAG REST endpoint with resilient retry."""
+        from urllib.request import urlopen as urllibUrlopen
+
         url = f"{self._resolve_rag_rest_url()}/api/v1/vault/purge"
         payload = jsonDumps({"brain_id": brain_id}).encode("utf-8")
-        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+        req = urllibRequest(url, data=payload, headers={"Content-Type": "application/json"})
         for attempt in range(self.net_manager.max_retries):
             try:
-                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                with urllibUrlopen(req, timeout=10.0) as resp:
                     data = jsonLoads(resp.read().decode("utf-8"))
                     if data.get("success"):
                         return f"Successfully unmerged/purged brain partition '{brain_id}' ({data.get('deleted_count', 0)} records deleted)"
@@ -192,7 +191,7 @@ class DocIndexerAgent(BaseAgent):
                 if attempt < self.net_manager.max_retries - 1:
                     delay = self.net_manager.get_next_delay(attempt)
                     self.logger.debug(f"{self.Name} : Purge brain retry {attempt+1} in {delay:.2f}s ({e})")
-                    time.sleep(delay)
+                    timeSleep(delay)
                 else:
                     return f"Error connecting to RAG Engine REST service at {url}: {e}"
         return f"Error connecting to RAG Engine REST service at {url}: Max retries reached"
@@ -201,7 +200,7 @@ class DocIndexerAgent(BaseAgent):
 
     def _scan_and_index_directory(self, brain_id: str, local_dir: str) -> str:
         """Walks local directory and indexes all markdown files."""
-        root = Path(local_dir).resolve()
+        root = pathlibPath(local_dir).resolve()
         if not root.is_dir():
             return f"Error: '{local_dir}' is not a valid directory."
 

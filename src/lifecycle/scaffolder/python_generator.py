@@ -70,36 +70,36 @@ KEY PARAMETERS:
 - {cap_name}: Primary capability configuration.
 \"\"\"
 
-from os import environ as osEnviron
+# Bootstrap local .venv, configuration, and logger via microservice-toolbox
+from os import environ as osEnviron, execl as osExecl, name as osName
 from pathlib import Path as pathPath
-from sys import path as sysPath
+from sys import argv as sysArgv, base_prefix as sysBasePrefix, exit as sysExit, prefix as sysPrefix, stderr as sysStderr
 
-_core_root_env = osEnviron.get("BASTIEN_CORE_ROOT", "").strip()
-if _core_root_env:
-    _toolbox_dir = pathPath(_core_root_env).expanduser().resolve() / "microservice-toolbox" / "python"
-    if _toolbox_dir.is_dir() and str(_toolbox_dir) not in sysPath:
-        sysPath.insert(0, str(_toolbox_dir))
-for _ancestor in pathPath(__file__).resolve().parents:
-    _candidate = _ancestor / "microservice-toolbox" / "python"
-    if _candidate.is_dir():
-        if str(_candidate) not in sysPath:
-            sysPath.append(str(_candidate))
-        break
+_venv_dir = pathPath(__file__).resolve().parent / ".venv"
+if pathPath(sysPrefix).resolve() != _venv_dir.resolve():
+    _venv_py = (_venv_dir / "Scripts" / "python.exe") if osName == "nt" else (_venv_dir / "bin" / "python")
+    if _venv_py.is_file() and osEnviron.get("_BASTIEN_VENV_REEXEC") != str(_venv_dir.resolve()):
+        osEnviron["_BASTIEN_VENV_REEXEC"] = str(_venv_dir.resolve())
+        osEnviron.pop("PYTHONPATH", None)
+        osExecl(str(_venv_py), str(_venv_py), *sysArgv)
+    if not (pathPath(sysPrefix) != pathPath(sysBasePrefix) and (_venv_dir / "pyvenv.cfg").is_file()):
+        sysStderr.write(
+            f"ERROR [{name}]: Local Python virtual environment not found or incomplete at {{_venv_dir}}. "
+            "Run 'make setup' first.\\n"
+        )
+        sysExit(1)
 
-# Bootstrap configuration and logger via microservice-toolbox
 from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+
 bootstrap_microservice(__file__, app_name="{name}")
 
 from contextlib import asynccontextmanager as contextlibAsynccontextmanager
 from fastapi import FastAPI as fastapiFastAPI
 from uvicorn import run as uvicornRun
 
-from microservice_toolbox import ServiceSpec as toolboxServiceSpec, publish_with_lifecycle as toolboxPublishWithLifecycle
-from microservice_toolbox.config.loader import load_config as toolboxLoadConfig
+from microservice_toolbox import ServiceSpec as toolboxServiceSpec, init_microservice as toolboxInitMicroservice, publish_with_lifecycle as toolboxPublishWithLifecycle
 from microservice_toolbox.contracts import display_address as contractsDisplayAddress, resolve_contract_port as contractsResolveContractPort
 from microservice_toolbox.lifecycle.manager import new_manager_with_logger as lifecycleNewManagerWithLogger
-from microservice_toolbox.logger import UniLog as unilogUniLog
-from microservice_toolbox.wiretap import configure_from_config as wiretapConfigureFromConfig
 from src.core.controller import Controller
 from src.rest.contracts import build_service_contracts
 from src.rest.rest_handler import register_routes
@@ -107,10 +107,8 @@ from src.rest.rest_handler import register_routes
 # -----------------------------------------------------------------------------------------------
 
 def main():
-    # Load layered configuration (CLI > local YAML > native.yaml > ENV)
-    config = toolboxLoadConfig("standalone")
-    logger = unilogUniLog(app_name="{name}", config_profile="standalone")
-    wiretapConfigureFromConfig("{name}", config)
+    # Initialize layered configuration, UniLog, trace, and WireTap via microservice-toolbox
+    config, logger = toolboxInitMicroservice("{name}", file_path=__file__)
 
     # Resolve capability listen address dynamically (fail fast if unconfigured)
     listen_addr = config.get_listen_addr("{cap_name}")
@@ -318,6 +316,7 @@ unilog @ git+https://github.com/Bastien-Antigravity/universal-logger.git@{ffi_sh
 fastapi
 uvicorn
 pytest
+ruff
 """
     create_file(target_dir / "requirements.txt", reqs_txt, dry_run)
 
@@ -454,14 +453,8 @@ def register_routes(app, *, config=None) -> None:
 # =============================================================================
 # [STARTER TEMPLATE / TEST SUITE]
 # Verifies starter initialization and Exchange Contracts payload generation for {name}.
+# Run via 'make test' (which invokes .venv/bin/python -m pytest tests/).
 # =============================================================================
-
-import sys
-from pathlib import Path
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
 
 from src.rest.contracts import build_service_contracts
 

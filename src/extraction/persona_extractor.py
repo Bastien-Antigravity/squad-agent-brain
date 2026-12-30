@@ -19,28 +19,28 @@ KEY PARAMETERS:
 - output_dir: Destination folder for telemetry reports.
 """
 
-import os
-import ast
-import re
-import collections
-import argparse
-import datetime
-import json
-import time
-import sys
-from pathlib import Path
-from lib.bootstrap import ensure_virtualenv, prepend_venv_bin, ensure_import_paths
-from microservice_toolbox.utils.process_lock import prevent_double_start
+from argparse import ArgumentParser as argparseArgumentParser
+from ast import Attribute as astAttribute, Name as astName, NodeVisitor as astNodeVisitor, Tuple as astTuple, parse as astParse
+from collections import Counter as colCounter
+from datetime import datetime as dtDatetime, timezone as dtTimezone
+from json import dump as jsonDump
+from os import listdir as osListdir, makedirs as osMakedirs, remove as osRemove, walk as osWalk
+from os.path import abspath as osPathAbspath, getsize as osPathGetsize, join as osPathJoin
+from re import findall as reFindall, finditer as reFinditer
+from time import time as timeTime
+
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
+from microservice_toolbox.utils.process_lock import prevent_double_start as toolboxPreventDoubleStart
 
 # -----------------------------------------------------------------------------
 # Extractor Classes
 # -----------------------------------------------------------------------------
 
-class PythonExtractor(ast.NodeVisitor):
+class PythonExtractor(astNodeVisitor):
     def __init__(self):
-        self.imports = collections.Counter()
-        self.exceptions_caught = collections.Counter()
-        self.logging_calls = collections.Counter()
+        self.imports = colCounter()
+        self.exceptions_caught = colCounter()
+        self.logging_calls = colCounter()
         self.class_names = []
         self.func_names = []
         self.async_funcs = 0
@@ -76,14 +76,14 @@ class PythonExtractor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def _get_exception_names(self, node):
-        if isinstance(node, ast.Name):
+        if isinstance(node, astName):
             return [node.id]
-        elif isinstance(node, ast.Attribute):
+        elif isinstance(node, astAttribute):
             val = getattr(node.value, 'id', '')
             if val:
                 return [f"{val}.{node.attr}"]
             return [node.attr]
-        elif isinstance(node, ast.Tuple):
+        elif isinstance(node, astTuple):
             res = []
             for elt in node.elts:
                 res.extend(self._get_exception_names(elt))
@@ -91,69 +91,69 @@ class PythonExtractor(ast.NodeVisitor):
         return []
 
     def visit_Call(self, node):
-        if isinstance(node.func, ast.Attribute):
-            if isinstance(node.func.value, ast.Name) and node.func.value.id in ('log', 'logger', 'logging'):
+        if isinstance(node.func, astAttribute):
+            if isinstance(node.func.value, astName) and node.func.value.id in ('log', 'logger', 'logging'):
                 self.logging_calls[node.func.attr] += 1
-            elif isinstance(node.func.value, ast.Attribute) and getattr(node.func.value, 'attr', None) in ('logger', 'log'):
+            elif isinstance(node.func.value, astAttribute) and getattr(node.func.value, 'attr', None) in ('logger', 'log'):
                 self.logging_calls[node.func.attr] += 1
         self.generic_visit(node)
 
 
 class GoExtractor:
     def __init__(self):
-        self.interfaces = collections.Counter()
-        self.structs = collections.Counter()
+        self.interfaces = colCounter()
+        self.structs = colCounter()
         self.goroutines = 0
         self.panics = 0
         self.error_checks = 0
 
     def parse(self, content):
-        for match in re.finditer(r'type\s+([A-Z]\w*)\s+interface', content):
+        for match in reFinditer(r'type\s+([A-Z]\w*)\s+interface', content):
             self.interfaces[match.group(1)] += 1
-        for match in re.finditer(r'type\s+([A-Z]\w*)\s+struct', content):
+        for match in reFinditer(r'type\s+([A-Z]\w*)\s+struct', content):
             self.structs[match.group(1)] += 1
-        self.goroutines += len(re.findall(r'go\s+func', content))
-        self.panics += len(re.findall(r'panic\(', content))
-        self.error_checks += len(re.findall(r'if\s+err\s*!=\s*nil', content))
+        self.goroutines += len(reFindall(r'go\s+func', content))
+        self.panics += len(reFindall(r'panic\(', content))
+        self.error_checks += len(reFindall(r'if\s+err\s*!=\s*nil', content))
 
 
 class RustExtractor:
     def __init__(self):
-        self.traits = collections.Counter()
-        self.structs = collections.Counter()
+        self.traits = colCounter()
+        self.structs = colCounter()
         self.unwraps = 0
         self.matches = 0
 
     def parse(self, content):
-        for match in re.finditer(r'(?:pub(?:\([^)]+\))?\s+)?trait\s+([A-Z]\w*)', content):
+        for match in reFinditer(r'(?:pub(?:\([^)]+\))?\s+)?trait\s+([A-Z]\w*)', content):
             self.traits[match.group(1)] += 1
-        for match in re.finditer(r'(?:pub(?:\([^)]+\))?\s+)?struct\s+([A-Z]\w*)', content):
+        for match in reFinditer(r'(?:pub(?:\([^)]+\))?\s+)?struct\s+([A-Z]\w*)', content):
             self.structs[match.group(1)] += 1
-        self.unwraps += len(re.findall(r'\.unwrap\(\)', content))
-        self.matches += len(re.findall(r'match\s+', content))
+        self.unwraps += len(reFindall(r'\.unwrap\(\)', content))
+        self.matches += len(reFindall(r'match\s+', content))
 
 
 def extract_personas(repo_path, output_dir, is_daemon, logger=None):
-    os.makedirs(output_dir, exist_ok=True)
-    start_time = time.time()
+    osMakedirs(output_dir, exist_ok=True)
+    start_time = timeTime()
     scanned_files = {"python": 0, "go": 0, "rust": 0}
 
     py_ext = PythonExtractor()
     go_ext = GoExtractor()
     rs_ext = RustExtractor()
 
-    for root, dirs, files in os.walk(repo_path):
+    for root, dirs, files in osWalk(repo_path):
         dirs[:] = [d for d in dirs if not d.startswith('.') and d not in ('venv', '.venv', '__pycache__', 'node_modules', 'target', 'dist', 'build', 'vendor')]
         
         for file in files:
-            filepath = os.path.join(root, file)
+            filepath = osPathJoin(root, file)
             try:
-                if os.path.getsize(filepath) > 1024 * 1024:
+                if osPathGetsize(filepath) > 1024 * 1024:
                     continue
                 if file.endswith('.py'):
                     scanned_files["python"] += 1
                     with open(filepath, 'r', encoding='utf-8') as f:
-                        tree = ast.parse(f.read(), filename=filepath)
+                        tree = astParse(f.read(), filename=filepath)
                         py_ext.visit(tree)
                 elif file.endswith('.go'):
                     scanned_files["go"] += 1
@@ -163,10 +163,10 @@ def extract_personas(repo_path, output_dir, is_daemon, logger=None):
                     scanned_files["rust"] += 1
                     with open(filepath, 'r', encoding='utf-8') as f:
                         rs_ext.parse(f.read())
-            except Exception:
-                pass
+            except (OSError, SyntaxError, UnicodeDecodeError):
+                continue
 
-    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    now_utc = dtDatetime.now(dtTimezone.utc)
     timestamp = now_utc.strftime("%Y%m%d_%H%M%S")
 
     py_content = [
@@ -186,7 +186,7 @@ def extract_personas(repo_path, output_dir, is_daemon, logger=None):
         f"## 📝 Logging Culture (Top 10)",
         "\n".join([f"- `logger.{meth}()` ({c} times)" for meth, c in py_ext.logging_calls.most_common(10)])
     ]
-    with open(os.path.join(output_dir, f"persona_python_{timestamp}.md"), 'w', encoding='utf-8') as f:
+    with open(osPathJoin(output_dir, f"persona_python_{timestamp}.md"), 'w', encoding='utf-8') as f:
         f.write("\n".join(py_content))
 
     go_content = [
@@ -206,7 +206,7 @@ def extract_personas(repo_path, output_dir, is_daemon, logger=None):
         f"## 🏗️ Top Structs",
         "\n".join([f"- `type {s} struct`" for s, c in go_ext.structs.most_common(10)])
     ]
-    with open(os.path.join(output_dir, f"persona_go_{timestamp}.md"), 'w', encoding='utf-8') as f:
+    with open(osPathJoin(output_dir, f"persona_go_{timestamp}.md"), 'w', encoding='utf-8') as f:
         f.write("\n".join(go_content))
 
     rs_content = [
@@ -225,22 +225,26 @@ def extract_personas(repo_path, output_dir, is_daemon, logger=None):
         f"## 🏗️ Top Structs",
         "\n".join([f"- `struct {s}`" for s, c in rs_ext.structs.most_common(10)])
     ]
-    with open(os.path.join(output_dir, f"persona_rust_{timestamp}.md"), 'w', encoding='utf-8') as f:
+    with open(osPathJoin(output_dir, f"persona_rust_{timestamp}.md"), 'w', encoding='utf-8') as f:
         f.write("\n".join(rs_content))
 
     try:
-        for lang in ['python', 'go', 'rust']:
-            files = [f for f in os.listdir(output_dir) if f.startswith(f"persona_{lang}_") and f.endswith(".md")]
-            files.sort(reverse=True)
-            for old_file in files[3:]:
-                os.remove(os.path.join(output_dir, old_file))
-    except Exception:
-        pass
+        output_entries = osListdir(output_dir)
+    except OSError:
+        output_entries = []
+    for lang in ['python', 'go', 'rust']:
+        files = [f for f in output_entries if f.startswith(f"persona_{lang}_") and f.endswith(".md")]
+        files.sort(reverse=True)
+        for old_file in files[3:]:
+            try:
+                osRemove(osPathJoin(output_dir, old_file))
+            except OSError:
+                continue
 
-    duration_ms = int((time.time() - start_time) * 1000)
+    duration_ms = int((timeTime() - start_time) * 1000)
     manifest = {
         "timestamp": timestamp,
-        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "generated_at": dtDatetime.now(dtTimezone.utc).isoformat(),
         "status": "ready",
         "duration_ms": duration_ms,
         "files_scanned": scanned_files,
@@ -274,11 +278,11 @@ def extract_personas(repo_path, output_dir, is_daemon, logger=None):
         }
     }
 
-    manifest_path = os.path.join(output_dir, "manifest.json")
+    manifest_path = osPathJoin(output_dir, "manifest.json")
     with open(manifest_path, 'w', encoding='utf-8') as f:
-        json.dump(manifest, f, indent=2)
+        jsonDump(manifest, f, indent=2)
 
-    flag_path = os.path.join(output_dir, ".persona_ready")
+    flag_path = osPathJoin(output_dir, ".persona_ready")
     with open(flag_path, 'w', encoding='utf-8') as f:
         f.write(timestamp)
     
@@ -288,23 +292,20 @@ def extract_personas(repo_path, output_dir, is_daemon, logger=None):
 
 
 def main():
-    script_dir = Path(__file__).resolve().parent
-    vault_root_path = ensure_virtualenv(str(script_dir))
-    prepend_venv_bin(vault_root_path)
-    ensure_import_paths(script_dir, vault_root_path)
+    toolboxBootstrapMicroservice(__file__, app_name="squad_agent_persona_extractor")
 
-    parser = argparse.ArgumentParser(description="Fleet Persona Extractor")
+    parser = argparseArgumentParser(description="Fleet Persona Extractor")
     parser.add_argument("--daemon", action="store_true", help="Run silently in background")
     args = parser.parse_args()
 
-    prevent_double_start("persona_extractor")
+    toolboxPreventDoubleStart("persona_extractor")
 
     from lib.orchestration_lib import resolve_vault_and_workspace, get_logger
     logger = get_logger("PersonaExtractor")
     vault_root, workspace_root = resolve_vault_and_workspace(__file__)
     
-    output_dir = os.path.join(str(vault_root), "07-Core-KMS", "quick-overview", "ast-patterns")
-    output_dir = os.path.abspath(output_dir)
+    output_dir = osPathJoin(str(vault_root), "07-Core-KMS", "quick-overview", "ast-patterns")
+    output_dir = osPathAbspath(output_dir)
 
     if logger:
         logger.info(f"Initiating AST persona extraction across {workspace_root}...")

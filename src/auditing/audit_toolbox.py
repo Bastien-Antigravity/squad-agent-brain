@@ -27,24 +27,16 @@ KEY PARAMETERS:
 """
 
 from argparse import ArgumentParser as argArgumentParser
-from json import dumps as jsonDumps
+from json import dumps as jsonDumps, load as jsonLoad
 from os import walk as osWalk
 from pathlib import Path as pathPath
 from re import compile as reCompile, search as reSearch
-from sys import exit as sysExit, path as sysPath
-from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Tuple as typeTuple
+from sys import exit as sysExit
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Set as typeSet, Tuple as typeTuple
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for _parent in pathPath(__file__).resolve().parents:
-        _toolbox_py = _parent / "microservice-toolbox" / "python"
-        if _toolbox_py.exists():
-            sysPath.insert(0, str(_toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_audit_toolbox")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_audit_toolbox")
 
 from lib.orchestration_lib import resolve_vault_and_workspace
 from src.auditing.audit_architecture import _strip_comments_and_docstrings
@@ -68,16 +60,21 @@ EXCLUDED_DIRS = frozenset({
     "examples",
 })
 
-TIER3_MICROSERVICES = (
-    "config-server",
-    "notif-server",
-    "log-server",
-    "tele-remote",
-    "watchdog-agent",
-    "web-interface",
-    "obsidian-brain/08-Squad-Agent",
-    "obsidian-brain/09-RAG-Engine",
-)
+_NON_SERVICE_GO_CMD_NAMES = frozenset({"config-cli", "config-tool"})
+
+_NON_MICROSERVICE_WORKSPACE_DIRS = frozenset({
+    "microservice-toolbox",
+    "safe-socket",
+    "distributed-config",
+    "flexible-logger",
+    "universal-logger",
+    "docker-deployment",
+    "sandbox-testing",
+    "obsidian-brain",
+    "05-Fleet-Operation",
+})
+
+_HARDCODED_STANDALONE_RE = reCompile(r"""\b(?:load_config|toolboxLoadConfig|LoadConfig)\s*\(\s*["']standalone["']""")
 
 PROMOTION_PATTERNS: typeDict[str, typeTuple[str, str, str]] = {
     "httpauth_m2m_guard": (
@@ -171,14 +168,214 @@ def audit_polyglot_toolbox_parity(*, workspace_root: pathPath) -> typeList[typeD
 # -----------------------------------------------------------------------------------------------
 
 
-def discover_toolbox_promotion_candidates(*, workspace_root: pathPath) -> typeList[typeDict[str, typeAny]]:
-    """Detects recurring infrastructure patterns implemented independently in >=2 Tier 3 services."""
+def _load_optional_json(*, file_path: pathPath) -> typeOptional[typeDict[str, typeAny]]:
+    """Loads an optional JSON manifest if present on disk, returning None when absent."""
+    try:
+        with open(file_path, "r", encoding="utf-8") as fh:
+            data = jsonLoad(fh)
+        return data if isinstance(data, dict) else None
+    except FileNotFoundError:
+        return None
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def _read_optional_text(*, file_path: pathPath) -> str:
+    """Reads an optional UTF-8 source file if present on disk, returning empty string when absent."""
+    try:
+        return file_path.read_text(encoding="utf-8", errors="ignore")
+    except FileNotFoundError:
+        return ""
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def discover_fleet_microservices(*, vault_root: pathPath, workspace_root: pathPath) -> typeList[pathPath]:
+    """Dynamically discovers active microservice repository directories from inventory.json and service-registry.json."""
+    discovered: typeList[pathPath] = []
+    seen: typeSet[pathPath] = set()
+
+    def _register(candidate: pathPath) -> None:
+        resolved = candidate.resolve()
+        if resolved.is_dir() and resolved not in seen:
+            seen.add(resolved)
+            discovered.append(resolved)
+
+    repo_control = vault_root / "05-Fleet-Operation" / "00-Repo-Control"
+    inv_data = _load_optional_json(file_path=repo_control / "inventory.json")
+    if inv_data is not None:
+        for repo in inv_data.get("repositories", []):
+            if repo.get("exclude_from_compliance"):
+                continue
+            if "microservice" not in str(repo.get("repo_type", "")):
+                continue
+            raw_rel = str(repo.get("path", "")).strip()
+            if raw_rel:
+                _register(workspace_root / raw_rel)
+
+    reg_data = _load_optional_json(file_path=repo_control / "service-registry.json")
+    if reg_data is not None:
+        for app in (reg_data.get("services") or {}).get("application", []):
+            svc_name = str(app.get("name", "")).strip()
+            if not svc_name:
+                continue
+            for cand in (workspace_root / svc_name, vault_root / svc_name):
+                _register(cand)
+
+    if inv_data is None and reg_data is None and workspace_root.is_dir():
+        for child in sorted(workspace_root.iterdir()):
+            if child.is_dir() and not child.name.startswith(".") and child.name not in _NON_MICROSERVICE_WORKSPACE_DIRS:
+                _register(child)
+        for vault_svc in ("08-Squad-Agent", "09-RAG-Engine"):
+            _register(vault_root / vault_svc)
+
+    return sorted(discovered)
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def _find_microservice_entrypoints(*, repo_path: pathPath) -> typeList[pathPath]:
+    """Locates primary Go, Python, Rust, or C++ service entrypoints in repo_path."""
+    entrypoints: typeList[pathPath] = []
+
+    cmd_dir = repo_path / "cmd"
+    if cmd_dir.is_dir():
+        for main_go in sorted(cmd_dir.glob("*/main.go")):
+            cmd_name = main_go.parent.name
+            if cmd_name.startswith("lib") or cmd_name in _NON_SERVICE_GO_CMD_NAMES:
+                continue
+            entrypoints.append(main_go)
+
+    py_main = repo_path / "main.py"
+    if py_main.is_file():
+        entrypoints.append(py_main)
+
+    rs_main = repo_path / "src" / "main.rs"
+    if rs_main.is_file():
+        entrypoints.append(rs_main)
+
+    cpp_main = repo_path / "src" / "main.cpp"
+    if cpp_main.is_file():
+        entrypoints.append(cpp_main)
+
+    return entrypoints
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def audit_microservice_startup_contract(*, repo_path: pathPath) -> typeList[typeDict[str, typeAny]]:
+    """Verifies that a microservice entrypoint initializes via canonical microservice-toolbox startup APIs."""
+    errors: typeList[typeDict[str, typeAny]] = []
+    repo_name = repo_path.name
+    entrypoints = _find_microservice_entrypoints(repo_path=repo_path)
+    if not entrypoints:
+        errors.append({
+            "rule": "MICROSERVICE_ENTRYPOINT_MISSING",
+            "severity": "ERROR",
+            "repo": repo_name,
+            "file": str(repo_path),
+            "line": 1,
+            "message": f"Active microservice '{repo_name}' has no primary entrypoint (cmd/*/main.go, main.py, src/main.rs, or src/main.cpp).",
+        })
+        return errors
+
+    for ep in entrypoints:
+        ext = ep.suffix.lower()
+        try:
+            raw = ep.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        cleaned = _strip_comments_and_docstrings(ext=ext, content=raw)
+        lines = raw.splitlines()
+
+        def _has_safe_ignore(line_idx: int) -> bool:
+            cur = lines[line_idx - 1] if 1 <= line_idx <= len(lines) else ""
+            prev = lines[line_idx - 2] if 2 <= line_idx <= len(lines) else ""
+            return "safe:ignore" in cur or "safe:ignore" in prev
+
+        if ext == ".go":
+            if "BootstrapService(" not in cleaned and "BootstrapServiceSafe(" not in cleaned:
+                errors.append({
+                    "rule": "TOOLBOX_STARTUP_MISSING",
+                    "severity": "ERROR",
+                    "repo": repo_name,
+                    "file": str(ep),
+                    "line": 1,
+                    "message": "Go microservice entrypoint must boot via microservice-toolbox BootstrapService / BootstrapServiceSafe.",
+                })
+        elif ext == ".py":
+            combined_cleaned = cleaned
+            if "src.bootstrap" in cleaned:
+                boot_raw = _read_optional_text(file_path=repo_path / "src" / "bootstrap" / "__init__.py")
+                if boot_raw:
+                    combined_cleaned += "\n" + _strip_comments_and_docstrings(ext=".py", content=boot_raw)
+            if "init_microservice(" not in combined_cleaned and "toolboxInitMicroservice(" not in combined_cleaned:
+                errors.append({
+                    "rule": "TOOLBOX_STARTUP_MISSING",
+                    "severity": "ERROR",
+                    "repo": repo_name,
+                    "file": str(ep),
+                    "line": 1,
+                    "message": "Python microservice entrypoint (or src/bootstrap/__init__.py) must boot via microservice_toolbox.init_microservice(...).",
+                })
+        elif ext == ".rs":
+            if "microservice_toolbox" not in cleaned or "load_config(" not in cleaned:
+                errors.append({
+                    "rule": "TOOLBOX_STARTUP_MISSING",
+                    "severity": "ERROR",
+                    "repo": repo_name,
+                    "file": str(ep),
+                    "line": 1,
+                    "message": "Rust microservice entrypoint must initialize configuration via microservice_toolbox::config::load_config(...).",
+                })
+        elif ext == ".cpp":
+            if "microservice_toolbox::config::LoadConfig(" not in cleaned:
+                errors.append({
+                    "rule": "TOOLBOX_STARTUP_MISSING",
+                    "severity": "ERROR",
+                    "repo": repo_name,
+                    "file": str(ep),
+                    "line": 1,
+                    "message": "C++ microservice entrypoint must initialize configuration via microservice_toolbox::config::LoadConfig(...).",
+                })
+
+        for idx, line_text in enumerate(cleaned.splitlines(), 1):
+            if reSearch(_HARDCODED_STANDALONE_RE, line_text) and not _has_safe_ignore(idx):
+                errors.append({
+                    "rule": "TOOLBOX_STARTUP_HARDCODED_PROFILE",
+                    "severity": "ERROR",
+                    "repo": repo_name,
+                    "file": str(ep),
+                    "line": idx,
+                    "message": (
+                        "Microservice entrypoint hardcodes load_config(\"standalone\") / LoadConfig(\"standalone\"). "
+                        "Use init_microservice / BootstrapService or resolve CONFIG_PROFILE & DOCKER_ENV dynamically."
+                    ),
+                })
+
+    return errors
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def discover_toolbox_promotion_candidates(
+    *,
+    workspace_root: pathPath,
+    vault_root: typeOptional[pathPath] = None,
+) -> typeList[typeDict[str, typeAny]]:
+    """Detects recurring infrastructure patterns implemented independently in >=2 active microservices."""
     advisories: typeList[typeDict[str, typeAny]] = []
     compiled = {k: reCompile(v[0]) for k, v in PROMOTION_PATTERNS.items()}
     hits_by_pattern: typeDict[str, typeDict[str, typeList[str]]] = {k: {} for k in PROMOTION_PATTERNS}
+    resolved_vault = vault_root if vault_root is not None else (workspace_root / "obsidian-brain")
+    microservice_dirs = discover_fleet_microservices(vault_root=resolved_vault, workspace_root=workspace_root)
 
-    for svc_rel in TIER3_MICROSERVICES:
-        svc_dir = workspace_root / svc_rel
+    for svc_dir in microservice_dirs:
         if not svc_dir.is_dir():
             continue
         svc_name = svc_dir.name
@@ -199,7 +396,7 @@ def discover_toolbox_promotion_candidates(*, workspace_root: pathPath) -> typeLi
                 cleaned = _strip_comments_and_docstrings(ext=fp.suffix.lower(), content=raw)
                 for pat_key, rx in compiled.items():
                     if reSearch(rx, cleaned):
-                        rel_str = str(fp.relative_to(workspace_root))
+                        rel_str = fp.relative_to(workspace_root).as_posix()
                         hits_by_pattern[pat_key].setdefault(svc_name, []).append(rel_str)
 
     for pat_key, svc_hits in hits_by_pattern.items():
@@ -228,14 +425,16 @@ def run_toolbox_audit(
     target: typeOptional[pathPath] = None,
     is_fleet: bool = False,
 ) -> typeDict[str, typeAny]:
-    """Executes toolbox bypass enforcement, polyglot SDK parity, and Rule-of-Three promotion radar."""
-    _, workspace_root = resolve_vault_and_workspace(__file__)
+    """Executes toolbox bypass enforcement, startup contract checks, polyglot SDK parity, and promotion radar."""
+    vault_root, workspace_root = resolve_vault_and_workspace(__file__)
     errors: typeList[typeDict[str, typeAny]] = []
+    fleet_microservices = discover_fleet_microservices(vault_root=vault_root, workspace_root=workspace_root)
+    fleet_ms_set = set(fleet_microservices)
 
     if is_fleet:
-        scan_dirs = [workspace_root / rel for rel in TIER3_MICROSERVICES if (workspace_root / rel).is_dir()]
+        scan_dirs = fleet_microservices
         errors.extend(audit_polyglot_toolbox_parity(workspace_root=workspace_root))
-        advisories = discover_toolbox_promotion_candidates(workspace_root=workspace_root)
+        advisories = discover_toolbox_promotion_candidates(workspace_root=workspace_root, vault_root=vault_root)
     else:
         resolved = target.resolve() if target else pathPath.cwd().resolve()
         scan_dirs = [resolved]
@@ -244,6 +443,9 @@ def run_toolbox_audit(
         advisories = []
 
     for sdir in scan_dirs:
+        if sdir.is_dir() and sdir.resolve() in fleet_ms_set:
+            errors.extend(audit_microservice_startup_contract(repo_path=sdir))
+
         if sdir.is_file():
             files_to_scan = [sdir]
         else:

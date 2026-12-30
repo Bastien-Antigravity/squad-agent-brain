@@ -26,14 +26,10 @@ from re import search as reSearch, sub as reSub
 from sys import exit as sysExit
 from typing import List as typeList, Optional as typeOptional, Tuple as typeTuple
 
-from lib.bootstrap import ensure_virtualenv, prepend_venv_bin, ensure_import_paths
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 from lib.orchestration_lib import setup_terminal, resolve_vault_and_workspace
 
-script_dir = pathPath(__file__).resolve().parent
-vault_root = ensure_virtualenv(str(script_dir))
-prepend_venv_bin(vault_root)
-
-ensure_import_paths(script_dir, vault_root)
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_switch_mode")
 
 setup_terminal()
 

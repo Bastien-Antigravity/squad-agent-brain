@@ -18,10 +18,16 @@ KEY PARAMETERS:
 """
 
 from datetime import datetime as dtDatetime, timezone as dtTimezone
-import os as osMod
+from os import getenv as osGetenv
 from pathlib import Path as pathPath
-import re as reMod
-from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
+from re import (
+    DOTALL as reDotAll,
+    MULTILINE as reMultiline,
+    compile as reCompile,
+    finditer as reFinditer,
+    search as reSearch,
+)
+from typing import Any as typeAny, Dict as typeDict, List as typeList
 
 try:
     from microservice_toolbox.contracts import (
@@ -155,10 +161,10 @@ except ImportError:
 
     def extract_proto_operations(proto_text: str) -> typeList[ContractOperation]:
         ops: typeList[ContractOperation] = []
-        pkg_match = reMod.search(r"^\s*package\s+([A-Za-z0-9_.]+)\s*;", proto_text, reMod.MULTILINE)
+        pkg_match = reSearch(r"^\s*package\s+([A-Za-z0-9_.]+)\s*;", proto_text, reMultiline)
         pkg_prefix = f"{pkg_match.group(1)}." if pkg_match else ""
-        rpc_re = reMod.compile(r"rpc\s+([A-Za-z0-9_]+)\s*\(\s*(stream\s+)?([A-Za-z0-9_.]+)\s*\)\s+returns\s*\(\s*(stream\s+)?([A-Za-z0-9_.]+)\s*\)")
-        for blk in reMod.finditer(r"service\s+([A-Za-z0-9_]+)\s*\{([^}]*)\}", proto_text, reMod.DOTALL):
+        rpc_re = reCompile(r"rpc\s+([A-Za-z0-9_]+)\s*\(\s*(stream\s+)?([A-Za-z0-9_.]+)\s*\)\s+returns\s*\(\s*(stream\s+)?([A-Za-z0-9_.]+)\s*\)")
+        for blk in reFinditer(r"service\s+([A-Za-z0-9_]+)\s*\{([^}]*)\}", proto_text, reDotAll):
             svc_name, body = blk.group(1), blk.group(2)
             for m in rpc_re.finditer(body):
                 rpc_name, rs, rt, ss, st = m.groups()
@@ -214,8 +220,8 @@ def build_squad_agent_contracts(
     nats_cap = {**(caps.get("nats") or {}), **(data.get("nats") or {})}
 
     brain_id = (
-        osMod.getenv("TARGET_BRAIN_ID")
-        or osMod.getenv("BRAIN_ID")
+        osGetenv("TARGET_BRAIN_ID")
+        or osGetenv("BRAIN_ID")
         or squad_cap.get("target_brain_id")
         or "obsidian-brain"
     )

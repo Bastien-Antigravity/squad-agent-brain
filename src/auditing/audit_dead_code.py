@@ -37,25 +37,17 @@ from ast import (
     walk as astWalk,
 )
 from json import dumps as jsonDumps, load as jsonLoad, loads as jsonLoads
-from os import pathsep as osPathsep, walk as osWalk
+from os import name as osName, pathsep as osPathsep, walk as osWalk
 from pathlib import Path as pathPath
 from re import compile as reCompile, match as reMatch
 from shutil import which as shutilWhich
 from subprocess import TimeoutExpired as subprocessTimeoutExpired, run as subprocessRun
-from sys import executable as sysExecutable, exit as sysExit, path as sysPath
+from sys import base_prefix as sysBasePrefix, executable as sysExecutable, exit as sysExit
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Set as typeSet, Tuple as typeTuple
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for _parent in pathPath(__file__).resolve().parents:
-        _toolbox_py = _parent / "microservice-toolbox" / "python"
-        if _toolbox_py.exists():
-            sysPath.insert(0, str(_toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_audit_dead_code")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_audit_dead_code")
 
 from lib.orchestration_lib import resolve_vault_and_workspace
 
@@ -91,8 +83,10 @@ def find_tool_binary(*, binary_name: str) -> typeOptional[str]:
     if found:
         return found
 
+    bin_subdir = "Scripts" if osName == "nt" else "bin"
     candidates: typeList[pathPath] = [
         pathPath(sysExecutable).resolve().parent / binary_name,
+        pathPath(sysBasePrefix) / bin_subdir / binary_name,
         pathPath.home() / "go" / "bin" / binary_name,
         pathPath.home() / ".cargo" / "bin" / binary_name,
     ]
@@ -100,12 +94,12 @@ def find_tool_binary(*, binary_name: str) -> typeOptional[str]:
         try:
             res = subprocessRun(["go", "env", "GOPATH"], capture_output=True, text=True, check=False)
             gopath = res.stdout.strip()
-            if gopath:
-                for entry in gopath.split(osPathsep):
-                    if entry.strip():
-                        candidates.append(pathPath(entry.strip()) / "bin" / binary_name)
         except OSError:
-            pass  # safe:ignore
+            gopath = ""
+        if gopath:
+            for entry in gopath.split(osPathsep):
+                if entry.strip():
+                    candidates.append(pathPath(entry.strip()) / "bin" / binary_name)
 
     for cand in candidates:
         if cand.is_file():

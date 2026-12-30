@@ -18,23 +18,23 @@ KEY PARAMETERS:
 - workspace_root: Root workspace path to scan.
 """
 
-import os
-import sys
-import re
-import yaml
-from pathlib import Path
-import subprocess
+from argparse import ArgumentParser as argparseArgumentParser
+from pathlib import Path as pathlibPath
+from re import DOTALL as reDotAll, compile as reCompile
+from subprocess import run as subprocessRun
+from sys import exit as sysExit
+from yaml import safe_dump as yamlSafeDump, safe_load as yamlSafeLoad
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 # Patterns
-FRONT_MATTER_PATTERN = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
+FRONT_MATTER_PATTERN = reCompile(r"^---\s*\n(.*?)\n---\s*\n", reDotAll)
 
 # -----------------------------------------------------------------------------
 
 def is_documentation_file(file_path):
     """Determines whether a markdown file is human documentation subject to frontmatter checks."""
-    path = Path(file_path)
+    path = pathlibPath(file_path)
     if path.suffix != ".md":
         return False
     parts = path.parts
@@ -57,7 +57,7 @@ def is_documentation_file(file_path):
 def get_modified_files():
     """Retrieves list of modified and cached markdown files using git."""
     try:
-        res = subprocess.run(
+        res = subprocessRun(
             ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"],
             capture_output=True, text=True, check=True
         )
@@ -74,7 +74,7 @@ def get_modified_files():
 def get_all_documentation_files(workspace_root):
     """Scans for all human documentation markdown files in quick-overview and 06-Microservices."""
     docs = []
-    root_path = Path(workspace_root)
+    root_path = pathlibPath(workspace_root)
     
     # 1. Scan quick-overview folders across the workspace
     for p in root_path.glob("**/quick-overview/*.md"):
@@ -97,7 +97,7 @@ def normalize_frontmatter(file_path, check_only=False):
     Parses and ensures frontmatter conforms to specifications.
     Returns (modified_bool, error_msg).
     """
-    path = Path(file_path)
+    path = pathlibPath(file_path)
     if not path.exists():
         return False, f"File {file_path} does not exist."
         
@@ -119,14 +119,12 @@ def normalize_frontmatter(file_path, check_only=False):
     match = FRONT_MATTER_PATTERN.match(content)
     yaml_block = {}
     remaining_content = content
-    has_frontmatter = False
 
     if match:
-        has_frontmatter = True
         yaml_str = match.group(1)
         remaining_content = content[match.end():]
         try:
-            yaml_block = yaml.safe_load(yaml_str) or {}
+            yaml_block = yamlSafeLoad(yaml_str) or {}
         except Exception as e:
             return False, f"Invalid YAML frontmatter: {e}"
 
@@ -199,7 +197,7 @@ def normalize_frontmatter(file_path, check_only=False):
         
         # Serialize back to file
         try:
-            new_yaml_str = yaml.safe_dump(yaml_block, default_flow_style=False, sort_keys=False)
+            new_yaml_str = yamlSafeDump(yaml_block, default_flow_style=False, sort_keys=False)
             new_content = f"---\n{new_yaml_str}---\n{remaining_content}"
             path.write_text(new_content, encoding='utf-8')
             return True, "Updated successfully."
@@ -209,8 +207,7 @@ def normalize_frontmatter(file_path, check_only=False):
     return False, "Conforming."
 
 def main():
-    import argparse
-    parser = argparse.ArgumentParser(description="Enforce frontmatter standards on human documentation.")
+    parser = argparseArgumentParser(description="Enforce frontmatter standards on human documentation.")
     parser.add_argument("--check-all", action="store_true", help="Validate all docs in workspace.")
     parser.add_argument("--check", action="store_true", help="Checking only, do not write changes.")
     args = parser.parse_args()
@@ -219,7 +216,7 @@ def main():
         from src.lib.orchestration_lib import resolve_vault_and_workspace
         vault_root, workspace_root = resolve_vault_and_workspace(__file__)
     except Exception:
-        script_dir = Path(__file__).resolve().parent
+        script_dir = pathlibPath(__file__).resolve().parent
         vault_root = script_dir.parent.parent.parent
         workspace_root = vault_root.parent
 
@@ -242,9 +239,9 @@ def main():
     violations = 0
     for file in files:
         try:
-            rel_path = Path(file).relative_to(vault_root)
+            rel_path = pathlibPath(file).relative_to(vault_root)
         except ValueError:
-            rel_path = Path(file).relative_to(workspace_root)
+            rel_path = pathlibPath(file).relative_to(workspace_root)
         modified, msg = normalize_frontmatter(file, check_only=args.check)
         if modified:
             if args.check:
@@ -259,10 +256,10 @@ def main():
 
     if violations > 0:
         print(f"❌ Verification failed: {violations} file(s) require metadata fixes.")
-        sys.exit(1)
+        sysExit(1)
         
     print("✅ All check specifications conform successfully.")
-    sys.exit(0)
+    sysExit(0)
 
 if __name__ == "__main__":
     main()

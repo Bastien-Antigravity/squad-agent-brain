@@ -23,19 +23,11 @@ from argparse import ArgumentParser as argArgumentParser
 from datetime import datetime as dtDateTime, timedelta as dtTimedelta, timezone as dtTimezone
 from pathlib import Path as pathPath
 from subprocess import run as subprocessRun
-from sys import exit as sysExit, path as sysPath
+from sys import exit as sysExit
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in pathPath(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sysPath.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_close_mission")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_close_mission")
 
 from lib.orchestration_lib import (
     get_active_mode,
@@ -156,8 +148,8 @@ def main():
                         repo_hot_files.append(path)
                         if "AI-Session-State.md" in path.name:
                             session_state_modified = True
-                except Exception:
-                    pass
+                except OSError:
+                    continue
                     
         if is_dirty:
             dirty_repos.append(repo)

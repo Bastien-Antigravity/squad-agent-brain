@@ -12,20 +12,20 @@ KEY PARAMETERS:
 None (Abstract Base Interface).
 """
 
-from abc import ABC, abstractmethod
-from typing import Any
+from abc import ABC as abcABC, abstractmethod as abcAbstractmethod
+from typing import Any as typeAny
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
-class Extractor(ABC):
+class Extractor(abcABC):
     """
     Abstract base class representing a codebase AST or info extractor.
     """
 
-    # -----------------------------------------------------------------------------
+    # -------------------------------------------------------------------------------------------
 
-    @abstractmethod
-    def extract(self, *args, **kwargs) -> Any:
+    @abcAbstractmethod
+    def extract(self, *args, **kwargs) -> typeAny:
         """
         Runs the extraction process and returns extracted data.
         """

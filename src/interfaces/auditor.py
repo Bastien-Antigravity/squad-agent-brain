@@ -12,18 +12,18 @@ KEY PARAMETERS:
 None (Abstract Base Interface).
 """
 
-from abc import ABC, abstractmethod
+from abc import ABC as abcABC, abstractmethod as abcAbstractmethod
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
-class Auditor(ABC):
+class Auditor(abcABC):
     """
     Abstract base class representing a workspace auditor.
     """
 
-    # -----------------------------------------------------------------------------
+    # -------------------------------------------------------------------------------------------
 
-    @abstractmethod
+    @abcAbstractmethod
     def audit(self, *args, **kwargs) -> bool:
         """
         Runs the audit check. Returns True if successful (coherent/healthy), False otherwise.

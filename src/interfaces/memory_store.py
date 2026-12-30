@@ -12,38 +12,38 @@ KEY PARAMETERS:
 None (Abstract Base Interface).
 """
 
-from abc import ABC, abstractmethod
-from typing import Dict, List, Any, Optional
+from abc import ABC as abcABC, abstractmethod as abcAbstractmethod
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
-class MemoryStore(ABC):
+class MemoryStore(abcABC):
     """
     Abstract base class representing a memory storage layer.
     """
 
-    # -----------------------------------------------------------------------------
+    # -------------------------------------------------------------------------------------------
 
-    @abstractmethod
-    def add(self, message: Dict[str, Any], session_id: Optional[str] = None) -> None:
+    @abcAbstractmethod
+    def add(self, message: typeDict[str, typeAny], session_id: typeOptional[str] = None) -> None:
         """
         AI-CONTEXT: Persists a single conversation turn in the memory store.
         """
         pass
 
-    # -----------------------------------------------------------------------------
+    # -------------------------------------------------------------------------------------------
 
-    @abstractmethod
-    def retrieve(self, query: str, session_id: Optional[str] = None, limit: int = 10) -> List[Dict[str, Any]]:
+    @abcAbstractmethod
+    def retrieve(self, query: str, session_id: typeOptional[str] = None, limit: int = 10) -> typeList[typeDict[str, typeAny]]:
         """
         AI-CONTEXT: Retrieves conversation history or semantic chunks relevant to the query.
         """
         pass
 
-    # -----------------------------------------------------------------------------
+    # -------------------------------------------------------------------------------------------
 
-    @abstractmethod
-    def clear(self, session_id: Optional[str] = None) -> None:
+    @abcAbstractmethod
+    def clear(self, session_id: typeOptional[str] = None) -> None:
         """
         AI-CONTEXT: Purges conversation history associated with the session.
         """

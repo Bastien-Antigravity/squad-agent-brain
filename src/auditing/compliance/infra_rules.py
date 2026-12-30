@@ -19,23 +19,28 @@ KEY PARAMETERS:
 """
 
 from ast import (
+    Add as astAdd,
     AnnAssign as astAnnAssign,
     Assign as astAssign,
     AsyncFunctionDef as astAsyncFunctionDef,
     Attribute as astAttribute,
+    BinOp as astBinOp,
     Call as astCall,
     ClassDef as astClassDef,
     Constant as astConstant,
     Dict as astDict,
     Expr as astExpr,
+    For as astFor,
+    FormattedValue as astFormattedValue,
     FunctionDef as astFunctionDef,
+    JoinedStr as astJoinedStr,
     Module as astModule,
     Name as astName,
     Try as astTry,
     parse as astParse,
     walk as astWalk,
 )
-from pathlib import Path as pathPath
+from pathlib import Path as pathPath, PureWindowsPath as pathPureWindowsPath
 from re import (
     IGNORECASE as reIgnoreCase,
     compile as reCompile,
@@ -976,14 +981,13 @@ def _expr_looks_like_chunk_abs_source_path(expr: typeAny) -> bool:
     """Detects explicit absolute paths, URLs, or .resolve()/abspath() calls assigned to ChunkMetadata.source_path."""
     if isinstance(expr, astConstant) and isinstance(expr.value, str):
         val = expr.value.strip()
-        is_drive = len(val) >= 2 and val[0].isalpha() and val[1] == ":"
-        norm_parts = val.replace("\\", "/").split("/")
+        if not val:
+            return False
+        pw = pathPureWindowsPath(val)
         return (
-            val.startswith("/")
-            or val.startswith("\\")
-            or is_drive
+            bool(pw.anchor)
             or "://" in val
-            or ".." in norm_parts
+            or ".." in pw.parts
         )
     if isinstance(expr, astName):
         lower = expr.id.lower()
@@ -1005,6 +1009,128 @@ def _line_has_safe_ignore(*, lines: typeList[str], line_num: int) -> bool:
     return "safe:ignore" in cur or "safe:ignore" in prev
 
 
+def _is_os_sep_expr(expr: typeAny) -> bool:
+    """Returns True when AST expr references os.sep, os.path.sep, or aliased osSep."""
+    if isinstance(expr, astName):
+        return expr.id in ("osSep", "osPathSep")
+    if isinstance(expr, astAttribute) and expr.attr == "sep":
+        if isinstance(expr.value, astName) and expr.value.id in ("os", "osPath"):
+            return True
+        if isinstance(expr.value, astAttribute) and expr.value.attr == "path":
+            return True
+    return False
+
+
+def _is_local_path_expr(expr: typeAny) -> bool:
+    """Returns True when AST expr explicitly constructs or transforms a local filesystem Path."""
+    if isinstance(expr, astCall):
+        if isinstance(expr.func, astName) and expr.func.id in (
+            "Path",
+            "pathPath",
+            "pathlibPath",
+            "osPathJoin",
+            "osPathAbspath",
+            "osPathDirname",
+            "osPathRelpath",
+            "osPathRealpath",
+        ):
+            return True
+        if isinstance(expr.func, astAttribute) and expr.func.attr in (
+            "resolve",
+            "relative_to",
+            "join",
+            "abspath",
+            "dirname",
+            "relpath",
+            "realpath",
+        ):
+            return True
+    if isinstance(expr, astAttribute) and expr.attr == "parent":
+        return True
+    return False
+
+
+def _is_str_of_local_path_expr(expr: typeAny) -> bool:
+    """Returns True for str(<Path/os.path expr>) calls used to coerce a Path into string manipulation."""
+    return (
+        isinstance(expr, astCall)
+        and isinstance(expr.func, astName)
+        and expr.func.id == "str"
+        and bool(expr.args)
+        and _is_local_path_expr(expr.args[0])
+    )
+
+
+def _is_sys_path_mutation_call(node: typeAny) -> bool:
+    """Returns True when node calls sys.path.insert/append or aliased sysPath.insert/append."""
+    if not isinstance(node, astCall) or not isinstance(node.func, astAttribute):
+        return False
+    if node.func.attr not in ("insert", "append"):
+        return False
+    target = node.func.value
+    if isinstance(target, astName) and target.id == "sysPath":
+        return True
+    if isinstance(target, astAttribute) and target.attr == "path" and isinstance(target.value, astName) and target.value.id == "sys":
+        return True
+    return False
+
+
+def audit_top_level_sys_path_climbing_impl(
+    *,
+    file_path: pathPath,
+    content: str,
+    lines: typeList[str],
+) -> typeList[typeDict[str, typeAny]]:
+    """Detects unconditional top-level sys.path mutations and upward .parents climbing loops."""
+    violations: typeList[typeDict[str, typeAny]] = []
+    try:
+        tree = astParse(content)
+    except SyntaxError:
+        return violations
+
+    for stmt in tree.body:
+        if isinstance(stmt, astTry):
+            continue
+        if isinstance(stmt, astFor):
+            iter_has_parents = any(
+                isinstance(sub, astAttribute) and sub.attr == "parents"
+                for sub in astWalk(stmt.iter)
+            )
+            if iter_has_parents:
+                for sub in astWalk(stmt):
+                    if _is_sys_path_mutation_call(sub):
+                        ln = getattr(sub, "lineno", getattr(stmt, "lineno", 1))
+                        if not _line_has_safe_ignore(lines=lines, line_num=ln):
+                            violations.append({
+                                "file": str(file_path),
+                                "line": ln,
+                                "rule": "LEGACY_PATH_CLIMBING",
+                                "message": (
+                                    "Unconditional upward .parents directory walk mutating sys.path detected. "
+                                    "Rely on installed .venv dependencies and bootstrap_microservice(__file__, app_name=...)."
+                                ),
+                            })
+                        break
+            continue
+
+        for sub in astWalk(stmt):
+            if _is_sys_path_mutation_call(sub):
+                ln = getattr(sub, "lineno", getattr(stmt, "lineno", 1))
+                if not _line_has_safe_ignore(lines=lines, line_num=ln):
+                    violations.append({
+                        "file": str(file_path),
+                        "line": ln,
+                        "rule": "LEGACY_PATH_CLIMBING",
+                        "message": (
+                            "Top-level manual sys.path mutation detected. "
+                            "Rely on installed .venv dependencies and bootstrap_microservice(__file__, app_name=...)."
+                        ),
+                    })
+                break
+
+    return violations
+
+
 def audit_relative_source_path_safety_impl(
     *,
     file_path: pathPath,
@@ -1012,7 +1138,7 @@ def audit_relative_source_path_safety_impl(
     content: str,
     lines: typeList[str],
 ) -> typeList[typeDict[str, typeAny]]:
-    """Blocks silent relative_to() fallbacks to absolute paths and absolute ChunkMetadata.source_path leaks."""
+    """Blocks silent relative_to() fallbacks, absolute ChunkMetadata.source_path leaks, and manual path separator normalization."""
     violations: typeList[typeDict[str, typeAny]] = []
     if ext != ".py":
         return violations
@@ -1080,6 +1206,86 @@ def audit_relative_source_path_safety_impl(
                                     "ChunkMetadata.source_path MUST be strictly workspace-relative."
                                 ),
                             })
+
+            if isinstance(node.func, astAttribute):
+                attr_name = node.func.attr
+                ln = getattr(node, "lineno", 1)
+                if attr_name == "replace" and len(node.args) >= 2:
+                    arg0, arg1 = node.args[0], node.args[1]
+                    is_slash_swap = (
+                        isinstance(arg0, astConstant)
+                        and isinstance(arg1, astConstant)
+                        and isinstance(arg0.value, str)
+                        and isinstance(arg1.value, str)
+                        and ((arg0.value == "\\" and arg1.value == "/") or (arg0.value == "/" and arg1.value == "\\"))
+                    )
+                    is_sep_replace = _is_os_sep_expr(arg0) or _is_os_sep_expr(arg1)
+                    if (is_slash_swap or is_sep_replace) and not _line_has_safe_ignore(lines=lines, line_num=ln):
+                        violations.append({
+                            "file": str(file_path),
+                            "line": ln,
+                            "rule": "PYTHON_MANUAL_PATH_SEPARATOR_NORMALIZATION",
+                            "message": (
+                                "Manual filesystem path separator replacement detected (.replace('\\\\', '/') or os.sep). "
+                                "Use pathlib.Path.as_posix() for local paths or pathlib.PureWindowsPath(...).as_posix() for cross-OS strings."
+                            ),
+                        })
+                elif attr_name in ("split", "rsplit") and len(node.args) >= 1:
+                    arg0 = node.args[0]
+                    is_backslash_split = isinstance(arg0, astConstant) and arg0.value == "\\"
+                    is_sep_split = _is_os_sep_expr(arg0)
+                    is_path_str_slash_split = (
+                        isinstance(arg0, astConstant)
+                        and arg0.value == "/"
+                        and _is_str_of_local_path_expr(node.func.value)
+                    )
+                    if (is_backslash_split or is_sep_split or is_path_str_slash_split) and not _line_has_safe_ignore(lines=lines, line_num=ln):
+                        violations.append({
+                            "file": str(file_path),
+                            "line": ln,
+                            "rule": "PYTHON_MANUAL_PATH_SEPARATOR_NORMALIZATION",
+                            "message": (
+                                "Manual filesystem path splitting on separator detected. "
+                                "Use pathlib.Path.parts or pathlib.PureWindowsPath.parts instead."
+                            ),
+                        })
+
+        if isinstance(node, astBinOp) and isinstance(node.op, astAdd):
+            ln = getattr(node, "lineno", 1)
+            is_sep_concat = _is_os_sep_expr(node.left) or _is_os_sep_expr(node.right)
+            is_path_str_concat = (
+                _is_str_of_local_path_expr(node.left)
+                and isinstance(node.right, astConstant)
+                and isinstance(node.right.value, str)
+                and node.right.value.startswith(("/", "\\"))
+                and "://" not in node.right.value
+            )
+            if (is_sep_concat or is_path_str_concat) and not _line_has_safe_ignore(lines=lines, line_num=ln):
+                violations.append({
+                    "file": str(file_path),
+                    "line": ln,
+                    "rule": "PYTHON_MANUAL_PATH_SEPARATOR_NORMALIZATION",
+                    "message": (
+                        "Manual filesystem path string concatenation with os.sep or slash literal detected. "
+                        "Use pathlib.Path / operator instead."
+                    ),
+                })
+
+        if isinstance(node, astJoinedStr):
+            for part in node.values:
+                if isinstance(part, astFormattedValue) and _is_os_sep_expr(part.value):
+                    ln = getattr(part, "lineno", getattr(node, "lineno", 1))
+                    if not _line_has_safe_ignore(lines=lines, line_num=ln):
+                        violations.append({
+                            "file": str(file_path),
+                            "line": ln,
+                            "rule": "PYTHON_MANUAL_PATH_SEPARATOR_NORMALIZATION",
+                            "message": (
+                                "Manual f-string path joining with os.sep detected. "
+                                "Use pathlib.Path / operator instead."
+                            ),
+                        })
+                    break
 
         if isinstance(node, astDict):
             for k_node, v_node in zip(node.keys, node.values):

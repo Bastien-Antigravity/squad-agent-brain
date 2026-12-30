@@ -108,7 +108,19 @@ use microservice_toolbox::wiretap::configure_from_config;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {{
-    let mut ac = load_config("standalone")?;
+    let profile = std::env::var("CONFIG_PROFILE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {{
+            if std::env::var("DOCKER_ENV").ok().as_deref() == Some("true")
+                && std::path::Path::new("production.yaml").is_file()
+            {{
+                "production".to_string()
+            }} else {{
+                "standalone".to_string()
+            }}
+        }});
+    let mut ac = load_config(&profile)?;
     configure_from_config("{name}", &ac);
     let listen_addr = ac.get_listen_addr("{cap_name}")?;
     let version = ac.get_version();

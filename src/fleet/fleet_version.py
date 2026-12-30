@@ -24,24 +24,16 @@ KEY PARAMETERS:
 - --dry-run: Preview updates without modifying disk or Git refs.
 """
 
-import argparse
-import re
-import subprocess
-import sys
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from argparse import ArgumentParser as argparseArgumentParser
+from pathlib import Path as pathlibPath
+from re import MULTILINE as reMultiline, compile as reCompile, search as reSearch, sub as reSub
+from subprocess import run as subprocessRun
+from sys import exit as sysExit
+from typing import Dict as typeDict, List as typeList, Optional as typeOptional, Tuple as typeTuple
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in Path(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_fleet_version")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_fleet_version")
 
 from lib.orchestration_lib import (
     C_BOLD,
@@ -56,11 +48,11 @@ from lib.orchestration_lib import (
     setup_terminal,
 )
 
-SEMVER_REGEX = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
+SEMVER_REGEX = reCompile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
-def parse_semver(v_str: str) -> Tuple[int, int, int, str]:
+def parse_semver(v_str: str) -> typeTuple[int, int, int, str]:
     """Parses a semver string into (major, minor, patch, prerelease)."""
     clean_v = v_str.strip().lstrip("v")
     m = SEMVER_REGEX.match(clean_v)
@@ -87,10 +79,10 @@ def increment_semver(current_v: str, bump_type: str = "patch") -> str:
 
 # -----------------------------------------------------------------------------
 
-def get_repo_git_tag(repo_dir: Path) -> str:
+def get_repo_git_tag(repo_dir: pathlibPath) -> str:
     """Returns the latest semver Git tag (v*) for the repository, or 'none'."""
     try:
-        res = subprocess.run(
+        res = subprocessRun(
             ["git", "describe", "--tags", "--match", "v*", "--abbrev=0"],
             cwd=repo_dir,
             capture_output=True,
@@ -104,9 +96,9 @@ def get_repo_git_tag(repo_dir: Path) -> str:
 
 # -----------------------------------------------------------------------------
 
-def inspect_repo_version(repo_dir: Path) -> Dict[str, Optional[str]]:
+def inspect_repo_version(repo_dir: pathlibPath) -> typeDict[str, typeOptional[str]]:
     """Inspects VERSION.txt and AI-Project-DNA.md within a repository directory."""
-    result: Dict[str, Optional[str]] = {
+    result: typeDict[str, typeOptional[str]] = {
         "version_txt": None,
         "dna_version": None,
         "git_tag": "none",
@@ -127,7 +119,7 @@ def inspect_repo_version(repo_dir: Path) -> Dict[str, Optional[str]]:
     dna_file = repo_dir / "AI-Project-DNA.md"
     try:
         dna_content = dna_file.read_text(encoding="utf-8")
-        m = re.search(r"^-\s*Version:\s*([^\r\n]+)", dna_content, re.MULTILINE)
+        m = reSearch(r"^-\s*Version:\s*([^\r\n]+)", dna_content, reMultiline)
         if m:
             result["dna_version"] = m.group(1).strip()
     except FileNotFoundError:
@@ -169,7 +161,7 @@ def inspect_repo_version(repo_dir: Path) -> Dict[str, Optional[str]]:
 # -----------------------------------------------------------------------------
 
 def update_repo_version(
-    repo_dir: Path,
+    repo_dir: pathlibPath,
     new_version: str,
     dry_run: bool = False,
     git_commit: bool = False,
@@ -196,14 +188,14 @@ def update_repo_version(
 
     if content:
         # Replace '- Version: ...'
-        updated = re.sub(
+        updated = reSub(
             r"^(-\s*Version:\s*)([^\r\n]+)",
             rf"\g<1>{new_version}",
             content,
-            flags=re.MULTILINE,
+            flags=reMultiline,
         )
         # Replace 'Semantic Versioning (v...)'
-        updated = re.sub(
+        updated = reSub(
             r"(Semantic Versioning \(v)[^)]+(\))",
             rf"\g<1>{new_version}\g<2>",
             updated,
@@ -214,15 +206,15 @@ def update_repo_version(
     # 3. Git commit & tag if requested
     if git_commit and (repo_dir / ".git").exists():
         try:
-            subprocess.run(["git", "add", "VERSION.txt"], cwd=repo_dir, check=True)
+            subprocessRun(["git", "add", "VERSION.txt"], cwd=repo_dir, check=True)
             if dna_updated:
-                subprocess.run(["git", "add", "AI-Project-DNA.md"], cwd=repo_dir, check=True)
+                subprocessRun(["git", "add", "AI-Project-DNA.md"], cwd=repo_dir, check=True)
             
             commit_msg = f"chore(release): bump version to v{new_version}"
-            subprocess.run(["git", "commit", "-m", commit_msg], cwd=repo_dir, check=False)
+            subprocessRun(["git", "commit", "-m", commit_msg], cwd=repo_dir, check=False)
             
             tag_name = f"v{new_version}"
-            subprocess.run(
+            subprocessRun(
                 ["git", "tag", "-a", tag_name, "-m", f"Release {tag_name}"],
                 cwd=repo_dir,
                 check=False,
@@ -234,9 +226,9 @@ def update_repo_version(
 
 # -----------------------------------------------------------------------------
 
-def resolve_target_repos(vault_root: Path, workspace_root: Path, target_repo: Optional[str]) -> List[Tuple[str, Path]]:
+def resolve_target_repos(vault_root: pathlibPath, workspace_root: pathlibPath, target_repo: typeOptional[str]) -> typeList[typeTuple[str, pathlibPath]]:
     """Resolves target repositories to operate on."""
-    targets: List[Tuple[str, Path]] = []
+    targets: typeList[typeTuple[str, pathlibPath]] = []
     
     if target_repo:
         # Single target repo
@@ -247,7 +239,7 @@ def resolve_target_repos(vault_root: Path, workspace_root: Path, target_repo: Op
             targets.append((target_repo, vault_root))
         else:
             print(f"{C_RED}❌ Error: Target repository '{target_repo}' not found at {p}.{C_RESET}")
-            sys.exit(1)
+            sysExit(1)
         return targets
 
     # All repositories in fleet
@@ -278,7 +270,7 @@ def resolve_target_repos(vault_root: Path, workspace_root: Path, target_repo: Op
 
 # -----------------------------------------------------------------------------
 
-def run_status_or_check(targets: List[Tuple[str, Path]], is_check: bool = False) -> bool:
+def run_status_or_check(targets: typeList[typeTuple[str, pathlibPath]], is_check: bool = False) -> bool:
     """Displays version audit status table. Returns True if all are coherent and valid."""
     setup_terminal()
     print("\n" + "=" * 90)
@@ -319,7 +311,7 @@ def run_status_or_check(targets: List[Tuple[str, Path]], is_check: bool = False)
 
 def main():
     setup_terminal()
-    parser = argparse.ArgumentParser(
+    parser = argparseArgumentParser(
         description="Bastien-Antigravity Fleet Dynamic Semantic Versioning Engine"
     )
     parser.add_argument(
@@ -367,7 +359,7 @@ def main():
     if args.action in ["status", "check"]:
         ok = run_status_or_check(targets, is_check=(args.action == "check"))
         if args.action == "check" and not ok:
-            sys.exit(1)
+            sysExit(1)
         return
 
     # Bump or Set operation
@@ -398,7 +390,7 @@ def main():
                 parse_semver(new_ver)
             except ValueError as e:
                 print(f"{C_RED}❌ Invalid target semver: {e}{C_RESET}")
-                sys.exit(1)
+                sysExit(1)
         else:
             try:
                 new_ver = increment_semver(curr_ver, args.type)

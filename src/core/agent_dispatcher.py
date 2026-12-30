@@ -16,27 +16,15 @@ KEY PARAMETERS:
 - ROLE_MAP: Dictionary mapping core agent roles to their prompt files.
 """
 
-import os
-import sys
-from pathlib import Path
-
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in Path(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sys.path.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-
-bootstrap_microservice(__file__, app_name="squad_agent_dispatcher")
-
 from glob import glob as globGlob
 from os.path import basename as osPathBasename, exists as osPathExists, join as osPathJoin
 from pathlib import Path as pathPath
 from re import findall as reFindall
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional
+
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
+
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_dispatcher")
 
 from src.agents.base_agent import discover_registered_domain_workspaces, slugify_role_name
 from src.lib.orchestration_lib import get_logger, resolve_vault_and_workspace

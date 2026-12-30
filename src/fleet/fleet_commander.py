@@ -271,6 +271,7 @@ class FleetCommander:
         try:
             cmd_list = shlexSplit(cmd) if isinstance(cmd, str) else list(cmd)
             run_env = dict(osEnviron) if env is None else dict(env)
+            run_env["BASTIEN_CALLER_CWD"] = str(cwd)
             run_env["PATH"] = resolve_host_toolchain_path(run_env.get("PATH", ""))
             run_env["FLEET_COMMANDER_PUSH"] = "1"
             run_env["FLEET_COMMANDER_SKIP_HOOK_COMPLIANCE"] = "1"

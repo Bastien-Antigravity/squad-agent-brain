@@ -31,20 +31,12 @@ from re import (
     search as reSearch,
 )
 from subprocess import run as subprocessRun
-from sys import exit as sysExit, path as sysPath
+from sys import exit as sysExit, prefix as sysPrefix
 from typing import List as typeList, Tuple as typeTuple
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in pathPath(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sysPath.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_preflight")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_preflight")
 
 from lib.orchestration_lib import resolve_vault_and_workspace, setup_terminal
 
@@ -274,15 +266,14 @@ def _check_spec_parity() -> typeTuple[str, typeList[str]]:
     # Load core repositories from inventory.json to know what is expected in local workspace
     core_repos = set()
     inventory_path = VAULT_DIR / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
-    if inventory_path.exists():
-        try:
-            with open(inventory_path, "r", encoding="utf-8") as f:
-                inv_data = jsonLoad(f)
-                for r in inv_data.get("repositories", []):
-                    if r.get("is_core"):
-                        core_repos.add(r.get("name"))
-        except Exception:
-            pass
+    try:
+        with open(inventory_path, "r", encoding="utf-8") as f:
+            inv_data = jsonLoad(f)
+    except (OSError, ValueError):
+        inv_data = {}
+    for r in inv_data.get("repositories", []):
+        if r.get("is_core"):
+            core_repos.add(r.get("name"))
 
     for root, _, files in osWalk(str(behavior_specs_dir)):
         for file in files:
@@ -315,8 +306,8 @@ def _check_spec_parity() -> typeTuple[str, typeList[str]]:
                                 )
                                 if not repo_exists:
                                     missing_repos.add((file, repo_name))
-                except Exception:
-                    pass
+                except OSError:
+                    continue
                     
     if missing_repos:
         messages.append("Spec-Code drift: {0} specifications reference missing repositories:".format(len(missing_repos)))
@@ -485,17 +476,16 @@ def _check_ghcr_and_test_isolation() -> typeTuple[str, typeList[str]]:
                 if child.is_dir() and not child.name.startswith(".") and child not in service_dirs:
                     service_dirs.append(child)
         inv_path = VAULT_DIR / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
-        if inv_path.exists():
-            try:
-                inv_data = jsonLoads(inv_path.read_text(encoding="utf-8"))
-                for repo in inv_data.get("repositories", []):
-                    rel_p = repo.get("path", "")
-                    if rel_p and rel_p != ".":
-                        cand = (VAULT_DIR / rel_p).resolve() if not (WORKSPACE_ROOT / rel_p).exists() else (WORKSPACE_ROOT / rel_p).resolve()
-                        if cand.is_dir() and (cand / "Dockerfile").exists() and cand not in service_dirs:
-                            service_dirs.append(cand)
-            except Exception:
-                pass
+        try:
+            inv_data = jsonLoads(inv_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            inv_data = {}
+        for repo in inv_data.get("repositories", []):
+            rel_p = repo.get("path", "")
+            if rel_p and rel_p != ".":
+                cand = (VAULT_DIR / rel_p).resolve() if not (WORKSPACE_ROOT / rel_p).exists() else (WORKSPACE_ROOT / rel_p).resolve()
+                if cand.is_dir() and (cand / "Dockerfile").exists() and cand not in service_dirs:
+                    service_dirs.append(cand)
 
         violations = []
         checked_dockerfiles = 0
@@ -560,19 +550,18 @@ def _check_hardening_tests_docs_and_benchmarks() -> typeTuple[str, typeList[str]
                 if child.is_dir() and not child.name.startswith(".") and child not in candidate_paths:
                     candidate_paths.append(child)
         inv_path = VAULT_DIR / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
-        if inv_path.exists():
-            try:
-                inv_data = jsonLoads(inv_path.read_text(encoding="utf-8"))
-                for repo in inv_data.get("repositories", []):
-                    if repo.get("exclude_from_compliance", False):
-                        continue
-                    rel_p = repo.get("path", "")
-                    if rel_p and rel_p != ".":
-                        cand = (VAULT_DIR / rel_p).resolve() if not (WORKSPACE_ROOT / rel_p).exists() else (WORKSPACE_ROOT / rel_p).resolve()
-                        if cand.is_dir() and cand not in candidate_paths and cand != VAULT_DIR:
-                            candidate_paths.append(cand)
-            except Exception:
-                pass
+        try:
+            inv_data = jsonLoads(inv_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            inv_data = {}
+        for repo in inv_data.get("repositories", []):
+            if repo.get("exclude_from_compliance", False):
+                continue
+            rel_p = repo.get("path", "")
+            if rel_p and rel_p != ".":
+                cand = (VAULT_DIR / rel_p).resolve() if not (WORKSPACE_ROOT / rel_p).exists() else (WORKSPACE_ROOT / rel_p).resolve()
+                if cand.is_dir() and cand not in candidate_paths and cand != VAULT_DIR:
+                    candidate_paths.append(cand)
 
         strict_adv_re = reCompile(
             r"(?:func\s+Test|def\s+test_|fn\s+test_)[A-Za-z0-9_]*(?:Timeout|Overflow|Saturat|Corrupt|Malformed|Invalid|Rollback|Disconnect|Offline|Drop|Throttl|Stale|Reject|Fail|Race|Error|Recovery|Broken|Unreachable|Cancel|Tamper|Limit|Exhaust)",
@@ -621,17 +610,22 @@ def _check_hardening_tests_docs_and_benchmarks() -> typeTuple[str, typeList[str]
 
             # Doc-Status & TODO.md parity check
             todo_file = repo_path / "TODO.md"
-            if todo_file.exists():
+            try:
                 todo_txt = todo_file.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                todo_txt = ""
+            if todo_txt:
                 pending_feats = set(reFindall(r"-\s*\[\s*\]\s*.*?\b(FEAT-\d{3})\b", todo_txt))
                 if pending_feats:
                     for doc_name in ("README.md", "ARCHITECTURE.md"):
                         doc_file = repo_path / doc_name
-                        if doc_file.exists():
+                        try:
                             doc_txt = doc_file.read_text(encoding="utf-8", errors="ignore")
-                            for feat_id in sorted(pending_feats):
-                                if reSearch(rf"\b{feat_id}\b.*?(?:\[COMPLETED\]|\[ACTIVE\])", doc_txt, reIgnoreCase):
-                                    doc_conflicts.append(f"{repo_path.name}/{doc_name} claims {feat_id} active while TODO.md is pending")
+                        except OSError:
+                            continue
+                        for feat_id in sorted(pending_feats):
+                            if reSearch(rf"\b{feat_id}\b.*?(?:\[COMPLETED\]|\[ACTIVE\])", doc_txt, reIgnoreCase):
+                                doc_conflicts.append(f"{repo_path.name}/{doc_name} claims {feat_id} active while TODO.md is pending")
 
         if missing_adversarial:
             return "YELLOW", [f"Repositories missing adversarial/fault tests: {', '.join(missing_adversarial)}"]
@@ -647,6 +641,41 @@ def _check_hardening_tests_docs_and_benchmarks() -> typeTuple[str, typeList[str]
     except Exception as e:
         return "RED", [f"Hardening tests, docs & benchmarks check failed: {e}"]
 
+def _check_python_venvs() -> typeTuple[str, typeList[str]]:
+    """Verifies expected local .venv interpreters exist for executable Python repos and active prefix matches."""
+    from microservice_toolbox.utils.bootstrap import resolve_venv_python
+
+    messages: typeList[str] = []
+    missing: typeList[str] = []
+
+    expected_repos = (
+        ("08-Squad-Agent", VAULT_DIR / "08-Squad-Agent"),
+        ("09-RAG-Engine", VAULT_DIR / "09-RAG-Engine"),
+    )
+    for label, repo_dir in expected_repos:
+        if not repo_dir.is_dir():
+            continue
+        venv_py = resolve_venv_python(repo_dir / ".venv")
+        if venv_py is None:
+            missing.append(f"{label} (run 'make -C {repo_dir} setup')")
+
+    squad_venv = (VAULT_DIR / "08-Squad-Agent" / ".venv").resolve()
+    active_prefix = pathPath(sysPrefix).resolve()
+    if (VAULT_DIR / "08-Squad-Agent").is_dir() and active_prefix != squad_venv:
+        messages.append(
+            f"Active preflight interpreter prefix ({active_prefix}) is not inside {squad_venv}."
+        )
+        return "RED", messages
+
+    if missing:
+        messages.append(f"Missing local Python virtual environment(s): {', '.join(missing)}")
+        return "RED", messages
+
+    messages.append("All expected local Python virtual environments verified and active interpreter aligned.")
+    return "GREEN", messages
+
+# -----------------------------------------------------------------------------------------------
+
 # ### MAIN ###
 
 def run_preflight(quiet: bool = False) -> bool:
@@ -657,6 +686,7 @@ def run_preflight(quiet: bool = False) -> bool:
     checks = [
         ("Essential Files", _check_essential_files),
         ("Submodule Status", _check_submodules),
+        ("Python Virtual Environments", _check_python_venvs),
         ("Mode Consistency", _check_mode_consistency),
         ("Inventory Portability", _check_inventory_portability),
         ("Spec-Code Parity", _check_spec_parity),
@@ -709,7 +739,7 @@ def run_preflight(quiet: bool = False) -> bool:
             import src.bootstrap as bootstrap
             client = NotificationClient.from_config(bootstrap.config, bootstrap.logger)
             client.send_alert_sync("CRITICAL", f"🚨 Preflight Check FAILED in Bastien-Antigravity fleet: checks evaluated with fatal RED status.")
-        except Exception:
+        except Exception:  # safe:ignore — best-effort offline alert dispatch
             pass
 
     return overall == "GREEN"

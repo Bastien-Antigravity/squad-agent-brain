@@ -29,21 +29,13 @@ KEY PARAMETERS:
 from json import dump as jsonDump, load as jsonLoad, loads as jsonLoads
 from pathlib import Path as pathPath
 from re import findall as reFindall, search as reSearch, sub as reSub
-from sys import argv as sysArgv, exit as sysExit, path as sysPath
+from sys import argv as sysArgv, exit as sysExit
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Tuple as typeTuple
 from yaml import safe_load as yamlSafeLoad
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in pathPath(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sysPath.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_audit_ports")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_audit_ports")
 
 from lib.orchestration_lib import setup_terminal, resolve_vault_and_workspace, get_logger
 
@@ -263,13 +255,11 @@ def audit_ports(
 
     # Check if operating inside an isolated sandbox brain or external domain workspace
     inv_path = v_root / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
-    is_isolated_or_domain = False
-    if inv_path.exists():
-        try:
-            inv_data = jsonLoads(inv_path.read_text(encoding="utf-8"))
-            is_isolated_or_domain = bool(inv_data.get("isolated_sandbox") or inv_data.get("domain_workspace"))
-        except Exception:
-            pass
+    try:
+        inv_data = jsonLoads(inv_path.read_text(encoding="utf-8"))
+        is_isolated_or_domain = bool(inv_data.get("isolated_sandbox") or inv_data.get("domain_workspace"))
+    except (OSError, ValueError):
+        is_isolated_or_domain = False
 
     native_yaml_exists = (ws_root / "docker-deployment" / "modes" / "local" / "config" / "native.yaml").exists()
     if is_isolated_or_domain or not native_yaml_exists:

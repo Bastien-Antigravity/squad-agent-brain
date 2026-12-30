@@ -219,6 +219,39 @@ class TestEcosystemGovernanceCoherence(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Rust", compiled)
         self.assertNotIn("Excel-VBA", compiled)
 
+    def test_python_agents_md_and_command_count_coherence(self) -> None:
+        """08-Squad-Agent/09-RAG-Engine/10-Agent-Factory AGENTS.md, README.md, and inventory.json must stay synchronized."""
+        import json
+        from main import COMMANDS_MAP
+
+        expected_cmd_count = len(COMMANDS_MAP)
+        squad_agents_md = (self.squad_root / "AGENTS.md").read_text(encoding="utf-8")
+        squad_readme_md = (self.squad_root / "README.md").read_text(encoding="utf-8")
+
+        for doc_name, text in (("08-Squad-Agent/AGENTS.md", squad_agents_md), ("08-Squad-Agent/README.md", squad_readme_md)):
+            self.assertIn(f"{expected_cmd_count} Commands", text, f"{doc_name} command count drifted from COMMANDS_MAP ({expected_cmd_count})")
+            self.assertNotIn("pip install ", text, f"{doc_name} must not instruct bare 'pip install'")
+            self.assertNotIn("python3 main.py", text, f"{doc_name} must not instruct global 'python3 main.py'")
+
+        rag_agents_path = self.vault_root / "09-RAG-Engine" / "AGENTS.md"
+        if rag_agents_path.is_file():
+            rag_agents_md = rag_agents_path.read_text(encoding="utf-8")
+            self.assertTrue(rag_agents_md.startswith("---\n"), "09-RAG-Engine/AGENTS.md must start with YAML frontmatter")
+            self.assertIn("make setup", rag_agents_md)
+            self.assertIn("make verify", rag_agents_md)
+            self.assertNotIn("src/parsers/", rag_agents_md)
+            self.assertNotIn("python3 main.py", rag_agents_md)
+
+        inv_path = self.vault_root / "05-Fleet-Operation" / "00-Repo-Control" / "inventory.json"
+        if inv_path.is_file():
+            inv_data = json.loads(inv_path.read_text(encoding="utf-8"))
+            af_entry = next((r for r in inv_data.get("repositories", []) if r.get("name") == "10-Agent-Factory"), None)
+            if af_entry is not None and not (self.vault_root / "10-Agent-Factory" / "main.py").is_file():
+                self.assertTrue(
+                    af_entry.get("exclude_from_compliance"),
+                    "Archived 10-Agent-Factory without main.py must be marked exclude_from_compliance=true in inventory.json",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

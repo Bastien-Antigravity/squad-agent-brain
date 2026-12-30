@@ -18,7 +18,7 @@ KEY PARAMETERS:
 
 # -----------------------------------------------------------------------------
 
-from typing import Any
+from typing import Any as typeAny
 from src.agents.base_agent import BaseAgent
 from src.interfaces import SquadEventBus
 
@@ -29,7 +29,7 @@ class PurgerAgent(BaseAgent):
     Purger agent daemon. Specialised in code cleanup, removing deprecated modules,
     and enforcing minimalistic design patterns.
     """
-    def __init__(self, *, config: Any, logger: Any, pg_pool: Any, event_bus: SquadEventBus):
+    def __init__(self, *, config: typeAny, logger: typeAny, pg_pool: typeAny, event_bus: SquadEventBus):
         super().__init__(
             role_name="purger",
             prompt_file="08-Purger/Mister-Straight-to-Goal.md",

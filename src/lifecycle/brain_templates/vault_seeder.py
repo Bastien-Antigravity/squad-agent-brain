@@ -18,15 +18,13 @@ KEY PARAMETERS:
 - dry_run: When True, previews creation without writing files.
 """
 
-from os import environ as osEnviron
 from os.path import relpath as osPathRelpath
 from pathlib import Path as pathPath
 from shutil import copytree as shutilCopytree, ignore_patterns as shutilIgnorePatterns
-from subprocess import run as subprocessRun
-from sys import executable as sysExecutable
 
 from lib.orchestration_lib import resolve_vault_and_workspace
 from src import bootstrap
+from src.fleet.convert_agents import compile_skills
 from src.lifecycle.brain_templates.port_allocator import resolve_active_fleet_host
 from src.lifecycle.brain_templates.yaml_seeder import (
     _seed_workspace_cargo_config,
@@ -827,38 +825,10 @@ Human-readable overview and quick-start reference for this domain vault.
 
 
 def bake_satellite_squad_skills(*, target_path: pathPath, vault_root: pathPath) -> None:
-    """Runs convert-agents inside the newly scaffolded satellite brain to bake IDE skills."""
-    env = osEnviron.copy()
-    env.pop("OBSIDIAN_VAULT_PATH", None)
-    env.pop("BRAIN_DIR", None)
-    env.pop("WORKSPACE_ROOT", None)
-    toolbox_py = vault_root.parent / "microservice-toolbox" / "python"
-    if not toolbox_py.exists():
-        for p in [vault_root] + list(vault_root.parents):
-            candidate = p / "microservice-toolbox" / "python"
-            if candidate.exists():
-                toolbox_py = candidate
-                break
-    scripts_dir = target_path / "08-Squad-Agent"
-    pythonpath_entries = [str(scripts_dir), str(scripts_dir / "src")]
-    if toolbox_py.exists():
-        pythonpath_entries.append(str(toolbox_py))
-    if "PYTHONPATH" in env:
-        pythonpath_entries.append(env["PYTHONPATH"])
-    env["PYTHONPATH"] = ":".join(pythonpath_entries)
-
-    convert_script = scripts_dir / "main.py"
-    if convert_script.exists():
-        subprocessRun(
-            [sysExecutable, str(convert_script), "convert-agents", "--skip-workspace-link"],
-            cwd=target_path,
-            env=env,
-        )
-    else:
-        fallback_convert = scripts_dir / "src" / "fleet" / "convert_agents.py"
-        if fallback_convert.exists():
-            subprocessRun(
-                [sysExecutable, str(fallback_convert), "--skip-workspace-link"],
-                cwd=target_path,
-                env=env,
-            )
+    """Compiles Role-Prompts inside the newly scaffolded satellite brain into .agents/skills."""
+    merge_core = not (target_path / "07-Core-KMS" / "Role-Prompts").is_dir() and vault_root.is_dir()
+    compile_skills(
+        brain_dir=str(target_path),
+        merge_core=merge_core,
+        skip_workspace_link=True,
+    )

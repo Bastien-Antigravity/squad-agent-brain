@@ -27,20 +27,12 @@ from os.path import join as osPathJoin
 from pathlib import Path as pathPath
 from stat import S_IEXEC as statSIexec
 from subprocess import run as subprocessRun
-from sys import exit as sysExit, path as sysPath
+from sys import exit as sysExit
 from typing import Dict as typeDict, List as typeList, Optional as typeOptional
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for _parent in pathPath(__file__).resolve().parents:
-        _toolbox_py = _parent / "microservice-toolbox" / "python"
-        if _toolbox_py.exists():
-            sysPath.insert(0, str(_toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_install_git_hooks")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_install_git_hooks")
 
 from lib.orchestration_lib import resolve_vault_and_workspace
 
@@ -51,6 +43,8 @@ _LEGACY_BASTIEN_SIGNATURES = (
     "Bastien-Antigravity governance",
     "validate-compliance --staged",
     "persona-extractor --daemon",
+    "Running pre-commit Compliance & Staged Secret Gate",
+    "Direct 'git push' is blocked by Bastien-Antigravity governance",
 )
 
 _LOCAL_HOOK_CHAIN_SNIPPET = """
@@ -66,25 +60,33 @@ REPO_TOP="$(git rev-parse --show-toplevel 2>/dev/null)"
 cd "$REPO_TOP" || exit 1
 
 SQUAD_MAIN=""
-for candidate in \\
-    "$REPO_TOP/08-Squad-Agent/main.py" \\
-    "$REPO_TOP/../obsidian-brain/08-Squad-Agent/main.py" \\
-    "$REPO_TOP/../08-Squad-Agent/main.py" \\
-    "$REPO_TOP/../../obsidian-brain/08-Squad-Agent/main.py"; do
-    if [ -f "$candidate" ]; then
-        SQUAD_MAIN="$candidate"
-        break
-    fi
-done
+if [ -f "$REPO_TOP/main.py" ] && [ -f "$REPO_TOP/src/auditing/validate_compliance.py" ]; then
+    SQUAD_MAIN="$REPO_TOP/main.py"
+fi
+if [ -z "$SQUAD_MAIN" ]; then
+    for candidate in \\
+        "$REPO_TOP/08-Squad-Agent/main.py" \\
+        "$REPO_TOP/../obsidian-brain/08-Squad-Agent/main.py" \\
+        "$REPO_TOP/../08-Squad-Agent/main.py" \\
+        "$REPO_TOP/../../obsidian-brain/08-Squad-Agent/main.py"; do
+        if [ -f "$candidate" ]; then
+            SQUAD_MAIN="$candidate"
+            break
+        fi
+    done
+fi
 
-SQUAD_DIR="$(dirname "$SQUAD_MAIN" 2>/dev/null)"
-PY_BIN="python3"
-if [ -n "$SQUAD_DIR" ] && [ -f "$SQUAD_DIR/.venv/bin/python3" ]; then
-    PY_BIN="$SQUAD_DIR/.venv/bin/python3"
-elif [ -n "$SQUAD_DIR" ] && [ -f "$SQUAD_DIR/.venv/Scripts/python.exe" ]; then
-    PY_BIN="$SQUAD_DIR/.venv/Scripts/python.exe"
-elif [ -f "$REPO_TOP/.venv/bin/python3" ]; then
-    PY_BIN="$REPO_TOP/.venv/bin/python3"
+SQUAD_DIR=""
+PY_BIN=""
+if [ -n "$SQUAD_MAIN" ]; then
+    SQUAD_DIR="$(dirname "$SQUAD_MAIN")"
+    if [ -f "$SQUAD_DIR/.venv/Scripts/python.exe" ]; then
+        PY_BIN="$SQUAD_DIR/.venv/Scripts/python.exe"
+    elif [ -f "$SQUAD_DIR/.venv/bin/python" ]; then
+        PY_BIN="$SQUAD_DIR/.venv/bin/python"
+    elif [ -f "$SQUAD_DIR/.venv/bin/python3" ]; then
+        PY_BIN="$SQUAD_DIR/.venv/bin/python3"
+    fi
 fi
 """.strip()
 
@@ -134,6 +136,11 @@ if [ -z "$SQUAD_MAIN" ]; then
     echo "👉 Commit blocked to prevent silent bypass. Set BASTIEN_ALLOW_STANDALONE_COMMIT=1 only for standalone non-workspace checkouts." >&2
     exit 1
 fi
+if [ -z "$PY_BIN" ]; then
+    echo "❌ Local virtual environment missing at $SQUAD_DIR/.venv." >&2
+    echo "👉 Run 'make -C \\"$SQUAD_DIR\\" setup' first (Git hooks never fall back to global Python or auto-install packages)." >&2
+    exit 1
+fi
 {frontmatter_step}
 "$PY_BIN" "$SQUAD_MAIN" validate-compliance "$REPO_TOP" --staged --strict-imports --strict-lean || exit 1
 "$PY_BIN" "$SQUAD_MAIN" audit-secret-leakage --staged --repo "$REPO_TOP" || exit 1
@@ -155,6 +162,11 @@ if [ "${{FLEET_COMMANDER_SKIP_HOOK_COMPLIANCE:-0}}" != "1" ]; then
         echo "❌ Bastien-Antigravity governance engine (08-Squad-Agent/main.py) not found during pre-push check." >&2
         exit 1
     fi
+    if [ -z "$PY_BIN" ]; then
+        echo "❌ Local virtual environment missing at $SQUAD_DIR/.venv." >&2
+        echo "👉 Run 'make -C \\"$SQUAD_DIR\\" setup' first (Git hooks never fall back to global Python or auto-install packages)." >&2
+        exit 1
+    fi
     echo "🛡️ Running pre-push Ecosystem Compliance Gate..."
     "$PY_BIN" "$SQUAD_MAIN" validate-compliance "$REPO_TOP" || exit 1
 fi
@@ -173,7 +185,7 @@ fi
 
 # Note: Do NOT spawn CLI '09-RAG-Engine/main.py index' in the background here.
 # When the fleet is running, rag-engine's UnifiedWatcher indexes changed files incrementally.
-if [ -n "$SQUAD_MAIN" ]; then
+if [ -n "$SQUAD_MAIN" ] && [ -n "$PY_BIN" ]; then
     "$PY_BIN" "$SQUAD_MAIN" persona-extractor --daemon > /dev/null 2>&1 &
 fi
 """

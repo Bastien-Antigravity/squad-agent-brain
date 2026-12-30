@@ -17,19 +17,10 @@ KEY PARAMETERS:
 """
 
 from pathlib import Path as pathlibPath
-from sys import path as sysPath
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in pathlibPath(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sysPath.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="fleet_init_update")
+toolboxBootstrapMicroservice(__file__, app_name="fleet_init_update")
 
 from json import load as jsonLoad
 from lib.orchestration_lib import get_logger, resolve_vault_and_workspace

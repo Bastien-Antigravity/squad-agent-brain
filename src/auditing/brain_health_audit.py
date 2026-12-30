@@ -23,20 +23,12 @@ from argparse import ArgumentParser as argArgumentParser
 from json import dumps as jsonDumps
 from os import walk as osWalk
 from pathlib import Path as pathPath
-from sys import exit as sysExit, path as sysPath, stdout as sysStdout
+from sys import exit as sysExit, stdout as sysStdout
 from typing import List as typeList
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in pathPath(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sysPath.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_brain_health")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_brain_health")
 
 from lib.orchestration_lib import get_logger, resolve_vault_and_workspace
 from lib.sovereignty import Sovereignty
@@ -46,7 +38,7 @@ from src.interfaces import Auditor
 if sysStdout.encoding != "utf-8":
     try:
         sysStdout.reconfigure(encoding="utf-8")
-    except (AttributeError, Exception):
+    except (AttributeError, OSError):  # safe:ignore
         pass
 
 VAULT_ROOT, WORKSPACE_ROOT = resolve_vault_and_workspace(__file__)

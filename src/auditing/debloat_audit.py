@@ -65,27 +65,18 @@ from datetime import datetime as dtDateTime, timezone as dtTimezone
 from json import dumps as jsonDumps, loads as jsonLoads
 from os import walk as osWalk
 from os.path import basename as osPathBasename
-from pathlib import Path as pathPath
+from pathlib import Path as pathPath, PureWindowsPath as pathPureWindowsPath
 from re import (
     IGNORECASE as reIgnoreCase,
     MULTILINE as reMultiline,
     compile as reCompile,
     finditer as reFinditer,
 )
-from sys import path as sysPath
 from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Tuple as typeTuple
 
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for _parent in pathPath(__file__).resolve().parents:
-        _toolbox_py = _parent / "microservice-toolbox" / "python"
-        if _toolbox_py.exists():
-            sysPath.insert(0, str(_toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_debloat_audit")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_debloat_audit")
 
 # -----------------------------------------------------------------------------------------------
 
@@ -1139,9 +1130,10 @@ def normalize_debloat_file_path(
     workspace_root: typeOptional[pathPath] = None,
 ) -> str:
     """Normalizes a finding file path to a portable POSIX workspace-relative path."""
-    raw = str(file_path or "").replace("\\", "/").strip()
-    if not raw:
+    raw_str = str(file_path or "").strip()
+    if not raw_str:
         return ""
+    raw = pathPureWindowsPath(raw_str).as_posix()
     ws = workspace_root
     if ws is None:
         ws = _find_workspace_root()

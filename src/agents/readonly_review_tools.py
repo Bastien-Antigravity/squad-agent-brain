@@ -21,7 +21,7 @@ KEY PARAMETERS:
 from fnmatch import fnmatch as fnmatchMatch
 from json import loads as jsonLoads
 from os import walk as osWalk
-from pathlib import Path as pathPath
+from pathlib import Path as pathPath, PureWindowsPath as pathPureWindowsPath
 from re import IGNORECASE as reIGNORECASE, compile as reCompile, error as reError, match as reMatch
 from shutil import which as shutilWhich
 from subprocess import TimeoutExpired as subprocessTimeoutExpired, run as subprocessRun
@@ -225,9 +225,9 @@ def execute_search_workspace_code(
                             continue
                         file_part, line_no, text_line = parts
                         try:
-                            rel_p = str(pathPath(file_part).resolve().relative_to(active_workspace_root)).replace("\\", "/")
+                            rel_p = pathPath(file_part).resolve().relative_to(active_workspace_root).as_posix()
                         except ValueError:
-                            rel_p = file_part.lstrip("./").replace("\\", "/")
+                            rel_p = (pathPureWindowsPath(file_part).as_posix() if file_part else "").lstrip("./")
                         matches.append(f"{rel_p}:{line_no}: {text_line.strip()}")
                         if len(matches) >= _MAX_SEARCH_MATCHES:
                             break
@@ -256,7 +256,7 @@ def execute_search_workspace_code(
             try:
                 if fp.stat().st_size > _MAX_SEARCH_FILE_BYTES:
                     continue
-                rel_p = str(fp.relative_to(active_workspace_root)).replace("\\", "/")
+                rel_p = fp.relative_to(active_workspace_root).as_posix()
                 with open(fp, "r", encoding="utf-8", errors="ignore") as handle:
                     for idx, line in enumerate(handle, start=1):
                         if regex.search(line):

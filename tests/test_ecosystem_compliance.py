@@ -43,9 +43,9 @@ class TestEcosystemCompliance(unittest.TestCase):
     # -----------------------------------------------------------------------------
 
     def test_squad_agent_src_is_100_percent_compliant(self):
-        """Verifies that 08-Squad-Agent/src has 0 compliance violations."""
+        """Verifies that 08-Squad-Agent/src has 0 compliance violations (including --strict-imports)."""
         src_path = SQUAD_AGENT_DIR / "src"
-        violations = self.auditor.audit_path(src_path)
+        violations = self.auditor.audit_path(src_path, strict_imports=True)
         self.assertEqual(
             violations, [],
             f"08-Squad-Agent/src must be 100% compliant. Found {len(violations)} violation(s): {violations}"

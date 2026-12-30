@@ -21,14 +21,18 @@ KEY PARAMETERS:
 ===============================================================================================
 """
 
-import argparse
-import json
-import re
-import sys
-from datetime import datetime, timezone
-from pathlib import Path
+from argparse import (
+    ArgumentParser as argparseArgumentParser,
+    Namespace as argparseNamespace,
+    RawDescriptionHelpFormatter as argparseRawDescriptionHelpFormatter,
+)
+from datetime import datetime as dtDateTime, timezone as dtTimezone
+from json import dump as jsonDump, load as jsonLoad
+from pathlib import Path as pathlibPath
+from re import sub as reSub
 from subprocess import run as subprocessRun
-from typing import Dict, List, Optional, Tuple, Any
+from sys import exit as sysExit
+from typing import Any as typeAny, Dict as typeDict, List as typeList, Optional as typeOptional, Tuple as typeTuple
 
 try:
     from src.lib.orchestration_lib import (
@@ -56,7 +60,7 @@ CHECKPOINT_FILENAME = ".squad_checkpoint.json"
 # ---------------------------------------------------------------------------------------------
 # HELPER FUNCTIONS
 # ---------------------------------------------------------------------------------------------
-def run_git_cmd(args: List[str], cwd: Path) -> Tuple[int, str, str]:
+def run_git_cmd(args: typeList[str], cwd: pathlibPath) -> typeTuple[int, str, str]:
     """Executes a git command in the specified directory and returns (code, stdout, stderr)."""
     try:
         res = subprocessRun(
@@ -71,7 +75,7 @@ def run_git_cmd(args: List[str], cwd: Path) -> Tuple[int, str, str]:
         return 1, "", str(e)
 
 
-def is_git_repo(path: Path) -> bool:
+def is_git_repo(path: pathlibPath) -> bool:
     """Verifies whether a directory belongs to a git working tree."""
     if not path.exists() or not path.is_dir():
         return False
@@ -79,20 +83,20 @@ def is_git_repo(path: Path) -> bool:
     return code == 0
 
 
-def get_git_root(path: Path) -> Optional[Path]:
+def get_git_root(path: pathlibPath) -> typeOptional[pathlibPath]:
     """Finds the root directory of the git repository containing path."""
     code, stdout, _ = run_git_cmd(["rev-parse", "--show-toplevel"], path)
     if code == 0 and stdout:
-        return Path(stdout).resolve()
+        return pathlibPath(stdout).resolve()
     return None
 
 
-def get_checkpoint_file(workspace_root: Path, vault_root: Path) -> Path:
+def get_checkpoint_file(workspace_root: pathlibPath, vault_root: pathlibPath) -> pathlibPath:
     """Returns the primary path for .squad_checkpoint.json."""
     return workspace_root / CHECKPOINT_FILENAME
 
 
-def load_active_checkpoint(workspace_root: Path, vault_root: Path) -> Optional[Dict[str, Any]]:
+def load_active_checkpoint(workspace_root: pathlibPath, vault_root: pathlibPath) -> typeOptional[typeDict[str, typeAny]]:
     """Loads existing checkpoint metadata if present."""
     ckpt_path = get_checkpoint_file(workspace_root, vault_root)
     if not ckpt_path.exists():
@@ -103,25 +107,25 @@ def load_active_checkpoint(workspace_root: Path, vault_root: Path) -> Optional[D
             return None
     try:
         with open(ckpt_path, "r", encoding="utf-8") as f:
-            return json.load(f)
+            return jsonLoad(f)
     except Exception as e:
         logger.warning(f"Failed to read existing checkpoint file: {e}")
         return None
 
 
-def save_checkpoint(workspace_root: Path, vault_root: Path, data: Dict[str, Any]) -> bool:
+def save_checkpoint(workspace_root: pathlibPath, vault_root: pathlibPath, data: typeDict[str, typeAny]) -> bool:
     """Saves checkpoint metadata to .squad_checkpoint.json."""
     ckpt_path = get_checkpoint_file(workspace_root, vault_root)
     try:
         with open(ckpt_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+            jsonDump(data, f, indent=2)
         return True
     except Exception as e:
         logger.error(f"Failed to write checkpoint file {ckpt_path}: {e}")
         return False
 
 
-def remove_checkpoint_file(workspace_root: Path, vault_root: Path) -> None:
+def remove_checkpoint_file(workspace_root: pathlibPath, vault_root: pathlibPath) -> None:
     """Removes the checkpoint metadata file."""
     for root in (workspace_root, vault_root):
         ckpt_path = root / CHECKPOINT_FILENAME
@@ -133,11 +137,11 @@ def remove_checkpoint_file(workspace_root: Path, vault_root: Path) -> None:
 
 
 def resolve_target_repos(
-    vault_root: Path,
-    workspace_root: Path,
-    requested_repo: Optional[str] = None,
+    vault_root: pathlibPath,
+    workspace_root: pathlibPath,
+    requested_repo: typeOptional[str] = None,
     is_fleet: bool = False,
-) -> List[Path]:
+) -> typeList[pathlibPath]:
     """
     Resolves the set of Git repositories targeted by this checkpoint operation:
     1. If requested_repo is given, matches repository by name or path.
@@ -151,7 +155,7 @@ def resolve_target_repos(
 
     # 1. Explicit target repo requested
     if requested_repo:
-        candidate = Path(requested_repo).resolve()
+        candidate = pathlibPath(requested_repo).resolve()
         if is_git_repo(candidate):
             return [candidate]
         sibling = workspace_root / requested_repo
@@ -165,7 +169,7 @@ def resolve_target_repos(
 
     # 2. Entire fleet requested
     if is_fleet:
-        repos: List[Path] = []
+        repos: typeList[pathlibPath] = []
         for item in workspace_root.iterdir():
             if item.is_dir() and is_git_repo(item):
                 repos.append(item.resolve())
@@ -174,13 +178,13 @@ def resolve_target_repos(
         return sorted(repos, key=lambda p: p.name)
 
     # 3. Check current working directory
-    cwd = Path.cwd().resolve()
+    cwd = pathlibPath.cwd().resolve()
     cwd_root = get_git_root(cwd)
     if cwd_root and cwd_root != workspace_root:
         return [cwd_root]
 
     # 4. Check for modified repositories across workspace
-    dirty_repos: List[Path] = []
+    dirty_repos: typeList[pathlibPath] = []
     for item in workspace_root.iterdir():
         if item.is_dir() and is_git_repo(item):
             code, status_out, _ = run_git_cmd(["status", "--porcelain"], item)
@@ -199,14 +203,14 @@ def resolve_target_repos(
 # ---------------------------------------------------------------------------------------------
 # COMMAND IMPLEMENTATIONS
 # ---------------------------------------------------------------------------------------------
-def cmd_create(args: argparse.Namespace, vault_root: Path, workspace_root: Path) -> int:
+def cmd_create(args: argparseNamespace, vault_root: pathlibPath, workspace_root: pathlibPath) -> int:
     """Creates a new pre-task restore point tag and records state."""
     topic = args.topic
     if not topic:
         logger.error("A --topic name is required to create a checkpoint (e.g. --topic 'wiretap-parity').")
         return 1
 
-    clean_topic = re.sub(r"[^a-zA-Z0-9_\-]", "-", topic).strip("-").lower()
+    clean_topic = reSub(r"[^a-zA-Z0-9_\-]", "-", topic).strip("-").lower()
     if not clean_topic:
         clean_topic = "task"
 
@@ -226,10 +230,10 @@ def cmd_create(args: argparse.Namespace, vault_root: Path, workspace_root: Path)
         logger.error("No valid Git repositories found to checkpoint.")
         return 1
 
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    ts = dtDateTime.now(dtTimezone.utc).strftime("%Y%m%d_%H%M%S")
     tag_name = f"restore-point/{clean_topic}-{ts}"
 
-    repo_entries: List[Dict[str, Any]] = []
+    repo_entries: typeList[typeDict[str, typeAny]] = []
 
     logger.info(f"Establishing restore point '{tag_name}' across {len(target_repos)} repo(s)...")
 
@@ -268,10 +272,10 @@ def cmd_create(args: argparse.Namespace, vault_root: Path, workspace_root: Path)
         })
         logger.info(f"   ✅ [{repo.name}] Tagged HEAD ({head_hash[:8]}) -> {tag_name}")
 
-    checkpoint_data: Dict[str, Any] = {
+    checkpoint_data: typeDict[str, typeAny] = {
         "topic": clean_topic,
         "tag": tag_name,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": dtDateTime.now(dtTimezone.utc).isoformat(),
         "repos": repo_entries,
     }
 
@@ -298,7 +302,7 @@ def cmd_create(args: argparse.Namespace, vault_root: Path, workspace_root: Path)
     return 0
 
 
-def cmd_status(args: argparse.Namespace, vault_root: Path, workspace_root: Path) -> int:
+def cmd_status(args: argparseNamespace, vault_root: pathlibPath, workspace_root: pathlibPath) -> int:
     """Displays the status and diff of the active restore point."""
     ckpt = load_active_checkpoint(workspace_root, vault_root)
     if not ckpt:
@@ -319,7 +323,7 @@ def cmd_status(args: argparse.Namespace, vault_root: Path, workspace_root: Path)
     logger.info("-" * 77)
 
     for entry in repos:
-        repo_path = Path(entry["repo_path"])
+        repo_path = pathlibPath(entry["repo_path"])
         repo_name = entry["repo_name"]
         base_commit = entry["commit"]
 
@@ -356,7 +360,7 @@ def cmd_status(args: argparse.Namespace, vault_root: Path, workspace_root: Path)
     return 0
 
 
-def cmd_rollback(args: argparse.Namespace, vault_root: Path, workspace_root: Path) -> int:
+def cmd_rollback(args: argparseNamespace, vault_root: pathlibPath, workspace_root: pathlibPath) -> int:
     """
     Rolls back the workspace to the active restore point tag.
     Note: Rollback is a reliable recovery facility for the AI/developer when a feature
@@ -374,7 +378,7 @@ def cmd_rollback(args: argparse.Namespace, vault_root: Path, workspace_root: Pat
     logger.info(f"⏪ Rolling back to restore point '{tag}' for topic '{topic}'...")
 
     for entry in repos:
-        repo_path = Path(entry["repo_path"])
+        repo_path = pathlibPath(entry["repo_path"])
         repo_name = entry["repo_name"]
         wip_committed = entry.get("wip_committed", False)
 
@@ -412,7 +416,7 @@ def cmd_rollback(args: argparse.Namespace, vault_root: Path, workspace_root: Pat
     return 0
 
 
-def cmd_release(args: argparse.Namespace, vault_root: Path, workspace_root: Path) -> int:
+def cmd_release(args: argparseNamespace, vault_root: pathlibPath, workspace_root: pathlibPath) -> int:
     """Finalizes and commits verified changes, pruning the temporary restore point tag."""
     ckpt = load_active_checkpoint(workspace_root, vault_root)
     if not ckpt:
@@ -431,7 +435,7 @@ def cmd_release(args: argparse.Namespace, vault_root: Path, workspace_root: Path
     logger.info(f"🚀 Releasing topic '{topic}' with commit message: \"{commit_msg}\"...")
 
     for entry in repos:
-        repo_path = Path(entry["repo_path"])
+        repo_path = pathlibPath(entry["repo_path"])
         repo_name = entry["repo_name"]
 
         if not repo_path.exists():
@@ -465,9 +469,9 @@ def cmd_release(args: argparse.Namespace, vault_root: Path, workspace_root: Path
 # MAIN CLI ENTRYPOINT
 # ---------------------------------------------------------------------------------------------
 def main():
-    parser = argparse.ArgumentParser(
+    parser = argparseArgumentParser(
         description="Squad Checkpoint Manager - Deterministic Git Restore Point Protocol",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=argparseRawDescriptionHelpFormatter,
     )
     subparsers = parser.add_subparsers(dest="action", help="Checkpoint action to perform")
 
@@ -479,7 +483,7 @@ def main():
     p_create.add_argument("--force", "-f", action="store_true", help="Overwrite existing active checkpoint")
 
     # 2. STATUS
-    p_status = subparsers.add_parser("status", help="Show active restore point status and diff")
+    subparsers.add_parser("status", help="Show active restore point status and diff")
 
     # 3. ROLLBACK
     p_rollback = subparsers.add_parser("rollback", help="Roll back workspace to restore point tag")
@@ -495,9 +499,9 @@ def main():
 
     if not args.action:
         parser.print_help()
-        sys.exit(1)
+        sysExit(1)
 
-    vault_root, workspace_root = resolve_vault_and_workspace(Path(__file__))
+    vault_root, workspace_root = resolve_vault_and_workspace(pathlibPath(__file__))
 
     if args.action == "create":
         code = cmd_create(args, vault_root, workspace_root)
@@ -511,7 +515,7 @@ def main():
         parser.print_help()
         code = 1
 
-    sys.exit(code)
+    sysExit(code)
 
 
 if __name__ == "__main__":

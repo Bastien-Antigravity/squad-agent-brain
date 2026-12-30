@@ -1,134 +1,132 @@
 ---
-microservice: squad-agent
+microservice: squad-agent-brain
 type: overview
 status: active
 tags:
-- '#service/squad-agent'
+- '#service/squad-agent-brain'
 - '#type/overview'
 - '#state/active'
 - '#zone/3-fleet'
 ---
-# AGENTS.md: 08-Squad-Agent
+# AGENTS.md: 08-Squad-Agent (`squad-agent-brain`)
 
 ## Service Mission & Architecture Role
-`08-Squad-Agent` is the operational engine room, autonomous AI squad coordinator, and fleet governance automation hub for the Bastien-Antigravity ecosystem. It exposes a unified CLI router (`main.py`) providing 33 commands for ecosystem health audits, fleet-wide git and architecture management, automated microservice scaffolding, and AI persona synchronization.
+`08-Squad-Agent` is the operational engine room, autonomous AI squad coordinator, and fleet governance automation hub for the Bastien-Antigravity ecosystem. It exposes a unified CLI router (`main.py`) providing **42 commands** for ecosystem compliance audits, fleet-wide git and architecture management, polyglot microservice scaffolding, AI persona compilation, and real-time Squad / AutoRepair daemon orchestration.
 
 - **Exposed Capability**: `squad_agent`
-  - **REST & OpenMFE Web**: Port `8085` (`capabilities.squad_agent.port`)
-  - **gRPC Squad Control**: Port `8087` (`capabilities.squad_agent.grpc_port`)
-  - **OpenMFE Dynamic Registration**: Auto-registers with `web-interface` (`127.0.0.1:5000` via `/api/v1/register`) with infinite background retry and exponential backoff
-- **Unified CLI Entrypoint**: `python3 08-Squad-Agent/main.py <command> [args...]`
-- **Execution Environment**: Vault Python virtual environment (`.venv`) initialized via `src/bootstrap` using `microservice-toolbox` Python bindings.
-- **RAG Engine Integration**: Paired with [`09-RAG-Engine`](../09-RAG-Engine) for semantic context retrieval, interface discovery, and AST code queries.
-- **Shared Libraries**: `microservice-toolbox`, `universal-logger`, `distributed-config`
-- **Database Dependency**: PostgreSQL with dynamic schema `08-Squad-Agent` in `obsidiandb` (live) and dedicated **`testdb`** (`capabilities.timescale_db.test_db_name: ${TEST_DBNAME:testdb}`) strictly for all database tests, sandbox brains, and test/mock schemas (`test_domain_brain`, `test_rag_engine`, `test_rag_kms_ext`, `clean-dest-brain`, `mock-vault`, `test_*`, `mock-*`).
-- **Configuration Link**: `standalone.yaml -> ../docker-deployment/modes/local/config/native.yaml`
+  - **REST & OpenMFE Web**: Dynamically resolved via `config.get_listen_addr("squad_agent")` (`capabilities.squad_agent.port`)
+  - **gRPC Squad Control**: Dynamically resolved via `config.get_grpc_listen_addr("squad_agent")` (`capabilities.squad_agent.grpc_port`)
+  - **OpenMFE Dynamic Registration**: Auto-registers with `web-interface` via `microservice_toolbox.spec` with infinite background retry and exponential backoff
+- **Execution Environment & Standard Commands**: Owns its local `.venv` (`08-Squad-Agent/.venv`, unified with `/app/.venv` in Docker and CI). Never invoke bare `pip`, `pytest`, or global `python3`.
+  ```bash
+  # Provision local .venv, stage FFI shared libraries, and install requirements
+  make setup
+
+  # Run ruff F811/F821, strict-imports compliance audit, and full Zone-1 pytest suite
+  make verify
+
+  # Run unit tests via local .venv only
+  make test
+
+  # Launch the Squad Control daemon via local .venv
+  make run
+
+  # Invoke any of the 42 CLI commands via local .venv
+  .venv/bin/python main.py <command> [args...]
+  ```
+- **RAG Engine Integration**: Paired with [`09-RAG-Engine`](../09-RAG-Engine) (FastMCP `obsidian_rag`) for semantic context retrieval, symbol graph discovery, and `11-Code-Doc` drift checks.
+- **Shared Libraries**: `microservice-toolbox`, `universal-logger`, `distributed-config`, `safe-socket`
+- **Database Dependency**: PostgreSQL with dynamic schema `08-Squad-Agent` in `obsidiandb` (live) and dedicated **`testdb`** (`capabilities.timescale_db.test_db_name: ${TEST_DBNAME:testdb}`) strictly for all database tests, sandbox brains, and test/mock schemas.
+- **Configuration Link**: `standalone.yaml -> ../../docker-deployment/modes/local/config/native.yaml`
 - **Operational Requirement (`GITHUB_TOKEN`)**: The REST API and OpenMFE dashboard require `GITHUB_TOKEN` in the environment. If unset, `/api/v1/status` returns `healthy: false, status: disabled` and management endpoints return HTTP 403.
 
 ---
 
-## Unified Command Directory (33 Commands)
+## Unified Command Directory (42 Commands)
 
-All operational scripts are invoked through the central `main.py` router:
+All operational scripts are invoked through `.venv/bin/python main.py <command> [args...]`:
 
-### 1. Squad Lifecycle & Scaffolding
-- `squad-agent`: Main orchestrator. Runs preflight audits, synchronizes agent roles, and boots the AI squad environment.
-- `scaffold-microservice`: **Automated Microservice Generator**. Scaffolds new Go, Python, Rust, or C++ microservices with standard directories, OpenMFE Exchange Contracts, the 12 mandatory root files & folders, BDD spec stubs, and registration snippets.
-- `scaffold-new-brain`: Generates a new standardized Obsidian documentation vault.
-- `init-new-brain`: Resets and initializes a fresh Obsidian workspace vault with standard structural folders and governance templates.
-- `switch-mode`: Protocol switcher toggling between Spec-First, Labs, and Fleet operational modes.
-- `unlock-vault`: Removes KMS lock protections on sensitive vault files to permit maintenance and updates.
-- `install-git-hooks`: Installs repository pre-commit and pre-push hooks across the fleet.
-- `mission-help`: Displays detailed usage help, subcommand documentation, and structural layout requirements.
+### 1. Squad Lifecycle & Scaffolding (9)
+- `squad-agent`: Main daemon orchestrator (REST/gRPC/NATS/AutoRepair/collaborative squad agents).
+- `scaffold-microservice`: Automated polyglot microservice generator (Go, Python, Rust, C++) with Exchange Contracts, OpenMFE, Makefile, Dockerfile, and Zone-1 tests.
+- `scaffold-new-brain`: Generates a new standardized Obsidian domain workspace or satellite brain vault.
+- `destroy-sandbox`: Tears down an isolated sandbox brain or domain workspace and purges its RAG/DB state.
+- `init-new-brain`: Resets and initializes a fresh Obsidian workspace vault with structural templates.
+- `switch-mode`: Protocol switcher toggling between Mode 1 (Spec-First), Mode 2 (Free-Labs), Mode 3 (Fleet-Commander), and Mode 4 (Direct-Action).
+- `unlock-vault`: Removes KMS lock protections on sensitive vault files to permit maintenance.
+- `install-git-hooks`: Installs local-`.venv`-enforcing pre-commit and pre-push hooks across the fleet.
+- `mission-help`: Displays squad cheat sheet and mission delegation help.
 
-### 2. Auditing & Health Verification
-- `preflight-check`: Mandatory pre-session audit verifying configuration validity, ports, dynamic semver, and environment integrity across 8 gates.
-- `audit-ports`: **4-Layer Port Drift Verification Engine**. Scans `native.yaml`, `docker-compose.yaml`, `service-registry.json`, and architecture markdown guides to guarantee zero port drift.
-- `validate-compliance`: **Mechanical Code Invariant Auditor**. Scans Go, Python, Rust, and C++ code to mechanically verify shebang/encoding, Triple-Block headers, section dividers, dynamic port usage, and absence of test mocks.
-- `format-compliance`: **AST Compliance Refactorer**. Auto-repairs Python code formatting, headers, dividers, and imports (`--fix`).
-- `brain-health-audit`: Scans the entire `obsidian-brain` vault for orphan notes, missing tags, and invalid frontmatter.
-- `eval-agent`: **Single-Agent Read-Only & Worktree Sandbox Evaluation Harness**. Executes any squad or specialist persona (`--role`) independently against a target repository (`--repo`) over an in-memory `SquadEventBus` without NATS/PostgreSQL in `--mode readonly` (default) or `--mode worktree` (ephemeral detached `/tmp` `git worktree` with stripped host secrets, `shell=False` command allowlist, Complexity Gate `--max-files`, post-edit compliance + unit test verification, optional `--patch-out` unified diff export, and pre/post host Git fingerprint proof).
-- `check-coherence`: Audits runtime agent skills against vault role prompts to ensure 100% coherence across all 21 squad roles.
-- `ensure-frontmatter`: Validates and repairs YAML frontmatter across all markdown files.
-- `hardening-yaml`: Audits and hardens ecosystem YAML files against syntax and schema drift, enforcing folder zone taxonomies.
+### 2. Auditing & Compliance Verification (15)
+- `preflight-check`: 12-gate pre-session audit (essential files, submodules, local Python `.venv`s, modes, inventory portability, spec-code parity, ports, semver, tooling, GHCR governance, adversarial tests).
+- `fleet-audit`: Unified 6-gate mechanical audit (`validate-compliance`, `audit-dead-code`, `debloat-audit`, `audit-architecture`, `audit-toolbox`, `audit-secret-leakage`, plus optional `--with-tests`).
+- `audit-architecture`: SoC ring DAG, Tier 0–4 boundaries, dynamic Docker slice capability & secret-mount parity, and 0-removed-tests non-regression.
+- `audit-dead-code`: Polyglot dead-code gate (Go `staticcheck U1000`, Rust `cargo check`, Python `ruff F401/F811/F841`).
+- `audit-ports`: 4-layer port drift verification across `native.yaml`, `docker-compose.yaml`, YAML slices, and `service-registry.json`.
+- `audit-secret-leakage`: Staged diff, source tree, and config plaintext secret/key leakage scanner.
+- `audit-toolbox`: `microservice-toolbox` bypass enforcement, mandatory microservice startup contract checks, polyglot SDK parity, and Rule-of-Three promotion radar.
+- `validate-compliance`: Mechanical polyglot AST/source compliance auditor (`--strict-imports`, `--strict-lean`, `PYTHON_MANUAL_PATH_SEPARATOR_NORMALIZATION`, `LEGACY_PATH_CLIMBING`, manifest hygiene).
+- `debloat-audit`: Differential AST over-defensive and concurrency-bloat auditor against `debloat_baseline.json`.
+- `format-compliance`: AST compliance refactorer for headers, dividers, and imports (`--fix`).
+- `brain-health-audit`: Scans `obsidian-brain` for orphan notes, missing tags, and invalid frontmatter.
+- `eval-agent`: Single-agent read-only or ephemeral `/tmp` `git worktree` sandbox evaluation harness.
+- `check-coherence`: Audits all 23 compiled `.agents/skills/*/SKILL.md` files against `07-Core-KMS/Role-Prompts/`.
+- `ensure-frontmatter`: Validates and repairs YAML frontmatter across markdown documentation.
+- `hardening-yaml`: Audits and hardens ecosystem YAML files against schema and zone taxonomy drift.
 
-### 3. Fleet & Feature Management
-- `build-inventory`: **Fleet Inventory Builder**. Scans workspace repositories and regenerates `05-Fleet-Operation/inventory.json`.
-- `fleet-commander`: Fleet-wide git and deployment coordinator. Interacts with `05-Fleet-Operation/00-Repo-Control/fleet-manager.py` to enforce compliance and manage multi-repo pushes.
-- `fleet-refresh`: Synchronizes local git branches, pulls updates across submodules, and refreshes the repository workspace state.
-- `fleet-init-update`: Generates and propagates standardized `AI-Init.md` instructions across all registered repositories in the fleet.
-- `fleet-version`: Audits and verifies dynamic semantic versioning across all 14 fleet repositories against `VERSION.txt`.
-- `bump-version`: Increments semantic versioning (patch, minor, major) across fleet repositories and updates `VERSION.txt`.
-- `map-feats`: Maps BDD feature specifications (`02-Business-BDD`) to concrete implementation code.
-- `fix-feats`: Auto-aligns feature documentation status with actual codebase state.
-- `close-mission`: Performs terminal session wrap-up, updates `AI-Session-State.md`, and persists context.
-- `convert-agents`: **AI Persona Compiler**. Reads the 21 squad role prompts (14 base squad roles + 7 language specialist developers) from `07-Core-KMS/Role-Prompts/` and compiles them into active Antigravity skills in `.agents/skills/<role>/SKILL.md`.
+### 3. Fleet & Feature Management (11)
+- `build-inventory`: Scans workspace repositories and regenerates `05-Fleet-Operation/00-Repo-Control/inventory.json`.
+- `fleet-commander`: Topological multi-repo Git orchestrator, lockfile sync (`sync-deps`), and pre-push CI preflight gate.
+- `fleet-refresh`: Safely synchronizes or clones clean repositories without touching dirty working trees.
+- `fleet-init-update`: Propagates standardized `AI-Init.md` instructions across fleet repositories.
+- `fleet-version`: Audits dynamic semantic versioning across fleet repositories against `VERSION.txt`.
+- `bump-version`: Increments semantic versioning (`patch`, `minor`, `major`) and updates `VERSION.txt`.
+- `checkpoint`: Deterministic Git restore-point manager (`create`, `status`, `rollback`, `release`).
+- `map-feats`: Maps BDD feature specifications (`02-Business-BDD`) to implementation repositories.
+- `fix-feats`: Aligns feature documentation metadata and hub links with codebase state.
+- `close-mission`: Terminal session wrap-up and `AI-Session-State.md` persistence.
+- `convert-agents`: Compiles the 23 squad & specialist role prompts from `07-Core-KMS/Role-Prompts/` into `.agents/skills/<role>/SKILL.md`.
 
-### 4. Knowledge, Dispatching & Interfaces
-- `agent-dispatcher`: Automated task dispatcher routing work to specific AI agent personas based on frontmatter or semantic keywords.
-- `controller`: Invokes unified command router execution, handling direct subprocess spawning and command outputs.
-- `discord-client`: Connects Discord chat channels to the unified squad command controller.
-- `knowledge-compressor`: Distills session transcripts and log buffers into persistent knowledge items.
-- `persona-extractor`: Analyzes codebase patterns and updates agent persona specializations.
-- `joint-audit-purger`: Identifies obsolete notes, orphan branches, and dead code candidates.
-- `maintenance-skill`: Triggers routine squad index checks, compacts local databases, and audits system metadata files.
+### 4. Knowledge, Dispatching & Interfaces (7)
+- `agent-dispatcher`: Routes work to AI agent personas based on frontmatter or semantic keywords.
+- `controller`: Unified command and conversation controller CLI runner.
+- `discord-client`: Real-time Discord bridge to NATS squad chat events.
+- `knowledge-compressor`: Distills session transcripts into persistent knowledge notes.
+- `persona-extractor`: Extracts polyglot AST statistics into `07-Core-KMS/quick-overview/ast-patterns/`.
+- `joint-audit-purger`: Identifies obsolete notes, orphan branches, and dead-code candidates.
+- `maintenance-skill`: Runs routine squad metadata maintenance and index checks.
 
 ---
 
 ## Autonomous Microservice Development Workflow
 
-Whenever an AI agent is tasked with creating a new microservice or modifying an existing one, it **MUST** execute the standard 6-phase lifecycle:
-
 ```mermaid
 flowchart LR
-    BDD["1. BDD Spec<br/>02-Business-BDD"] --> RAG["2. RAG Discovery<br/>09-RAG-Engine"]
+    BDD["1. BDD Spec<br/>02-Business-BDD"] --> RAG["2. RAG Discovery<br/>09-RAG-Engine MCP"]
     RAG --> SCAF["3. Scaffold<br/>scaffold-microservice"]
     SCAF --> CODE["4. Code with SDKs<br/>microservice-toolbox"]
     CODE --> REG["5. Register Fleet<br/>The 8 Touchpoints"]
-    REG --> VERIF["6. Verify & Audit<br/>preflight-check & tests"]
+    REG --> VERIF["6. Verify & Audit<br/>make verify & fleet-audit"]
 ```
 
-1. **BDD Specification (`02-Business-BDD`)**:
-   - Locate or author the feature specification in `02-Business-BDD/02-Behavior-Specs/<service>/FEAT-*.md`.
-   - Verify user story, Gherkin scenarios (`Given`/`When`/`Then`), and acceptance criteria.
-2. **Architecture & RAG Discovery (`03-Tech-Stack` & `09-RAG-Engine`)**:
-   - Query RAG for existing interfaces, protocols, and ADRs.
-   - Confirm compliance with `03-Tech-Stack/02-Project-Architecture/` standards (`11-Microservice-Integration-Standard.md`, `12-Docker-Deployment-Standards.md`).
-3. **Automated Scaffolding (`scaffold-microservice`)**:
-   - Run `python3 08-Squad-Agent/main.py scaffold-microservice --name <service-name> --lang <go|python|rust|cpp>` to generate the clean skeleton, Exchange Contract stubs (`GET /api/v1/contracts` / `ServiceSpec.Contracts`), OpenMFE starter component, and all 12 mandatory root files & folders.
-4. **Implementation via Ecosystem SDKs**:
-   - Use `microservice-toolbox` for `BootstrapService`, dynamic port resolution (`get_listen_addr`), and lifecycle management.
-   - Use `universal-logger` for structured logging.
-   - Use `safe-socket` for high-throughput framed TCP transports.
-5. **Ecosystem Fleet Registration (The 8 Touchpoints)**:
-   - 1. Register in `05-Fleet-Operation/00-Repo-Control/service-registry.json` (canonical port, image, protocol).
-   - 2. Register in `05-Fleet-Operation/00-Repo-Control/inventory.json` (repository path, remote, branch).
-   - 3. Add capability block to `docker-deployment/modes/local/config/native.yaml`.
-   - 4. Add container service to `docker-deployment/docker-compose.yaml`.
-   - 5. Add container service slice to `docker-deployment/modes/docker/config/services/<name>.yaml`.
-   - 6. Register service spec in `docker-deployment/scripts/common.py` (`SERVICES_SPEC`).
-   - 7. Register symlink in `watchdog-agent/src/config/heal.go`.
-   - 8. If UI/API exists, register OpenMFE with `web-interface` (port 5000) or C2 with `tele-remote` (port 1863).
-6. **Verification & Preflight Audit**:
-   - Run unit tests: `go test -v ./...` / `pytest` / `cargo test`.
-   - Run preflight check: `python3 08-Squad-Agent/main.py preflight-check`.
-   - Update `AI-Session-State.md`.
+1. **BDD Specification (`02-Business-BDD`)**: Author or verify `02-Business-BDD/02-Behavior-Specs/<service>/FEAT-*.md`.
+2. **Architecture & RAG Discovery (`03-Tech-Stack` & `09-RAG-Engine`)**: Query `obsidian_rag` MCP tools for existing interfaces, protocols, and ADRs.
+3. **Automated Scaffolding**: Run `.venv/bin/python main.py scaffold-microservice --name <service-name> --lang <go|python|rust|cpp>`.
+4. **Implementation via Ecosystem SDKs**: Boot via `BootstrapService` (Go) / `init_microservice` (Python) / `load_config` (Rust/C++), resolve ports via `AppConfig`, manage shutdown via `LifecycleManager`, and publish specs/contracts via `publish_with_lifecycle`.
+5. **Fleet Registration (The 8 Touchpoints)**: Register in `service-registry.json`, `inventory.json`, `native.yaml`, `docker-compose.yaml`, `modes/docker/config/services/<name>.yaml`, `docker-deployment/scripts/common.py`, `watchdog-agent/src/config/heal.go`, and OpenMFE/Tele-Remote.
+6. **Verification & Preflight Audit**: Run `make verify`, `.venv/bin/python main.py preflight-check`, and `../../fleet.sh audit --fleet`.
 
 ---
 
 ## AI Development Guidelines
-1. **Bootstrap Pattern**: Python modules in this directory import `src.bootstrap` to redirect execution to the virtualenv and initialize `microservice-toolbox` config and logger singletons.
-2. **Dynamic Port Resolution & Fail-Fast Principle**: Always resolve listening ports via `config.get_listen_addr(...)`. Never hardcode fallback port numbers; if unresolvable, fail-fast immediately per ecosystem standard.
-3. **Triple-Block Header**: Every Python file MUST begin with the Triple-Block docstring (`ESSENTIAL PROCESS`, `DATA FLOW`, `KEY PARAMETERS`).
-4. **Section Dividers**: Use `# -----------------------------------------------------------------------------` between top-level functions and classes.
-5. **Never Hardcode Paths**: Always resolve the workspace root dynamically via `resolve_vault_and_workspace(__file__)` or `bootstrap`.
-6. **GITHUB_TOKEN Environment Guard**: For dashboard and REST health management, ensure `GITHUB_TOKEN` is exported in the runtime environment.
-7. **Satellite Brain Sovereignty**: When scaffolding microservices for a satellite brain (e.g. `trading-brain`), pass `--dest <satellite>/06-Microservices/<name>` and `--brain <satellite>`. Code and BDD specifications MUST live inside the satellite brain; base ecosystem directories must NEVER be polluted.
-8. **Multi-Tenant NATS Topic Namespacing & Zero Crosstalk**: Chat topics are namespaced by `bastien-antigravity.{brain_id}.squad.chat`. Plain tags (`@developer`) remain strictly local. Cross-brain interactions MUST use compound tags `@{target_brain}:{role}` (e.g. `@root:developer`, `@trading-brain:trader`).
-9. **Discord Real-Time Streaming**: `discord-client` bridges NATS squad events live into a designated Discord channel with role emojis and forwards incoming user Discord messages into the event bus.
-10. **Real-Time Transport WireTap & Zero-Touch `> L3` Mesh Integration**: All microservices scaffolded via `scaffold-microservice` (`L2`, `L3`, `L4+`) automatically inherit declarative `spec.PublishWithLifecycle` registration (with `Contracts`), `GET /api/v1/contracts` OpenMFE contract tabs, and lock-free **WireTap** transport telemetry (`microservice-toolbox/go/pkg/wiretap`, `microservice_toolbox/wiretap.py`). New microservices must NEVER be hardcoded into `web-interface/src/router/base_ecosystem.go` (which is reserved strictly for the 11 foundational `L1–L3` base services); `web-interface/src/router/mesh_topology.go` dynamically synthesizes `> L3` and `EXT` nodes, live edges, and segregated channels at runtime.
-11. **Authoritative Exchange Contracts (`src/rest/contracts.py`)**: `08-Squad-Agent` exposes live FastAPI routes, `squad_control.proto`, NATS topics, and PostgreSQL conversation memory DDLs on `GET /api/v1/contracts` and publishes them via `ServiceSpec.contracts` to `web-interface`.
-12. **Real-Time AutoRepair Coordinator (`src/agents/autorepair.py`)**: Subscribes to brain-partitioned `<prefix>[.<brain>].fleet.incident` alerts from `watchdog-agent`, ensures Option B tables `watchdog_agent.fleet_error_logs` & `watchdog_agent.fleet_incidents` in `obsidiandb`, resolves `enabled` from `squad_agent.autorepair.enabled` config (plus live hot-reload via `on_live_conf_update`), defaults `auto_apply` to `false` at startup (requiring authenticated REST toggle), gates mutations behind isolated `/tmp` `git worktree` verification + 3-strike circuit breaker + dirty-worktree checks, exposes `GET/POST /api/v1/squad/incidents*` and `/api/v1/squad/autorepair/*`, and supports on-the-fly Enable/Disable toggles (config hot-reload, REST, and Telegram).
+1. **Authoritative Python Standard SSoT**: Follow `../07-Core-KMS/Role-Prompts/03-Developer/Squad/Python-Integration-Specialist.md` (compiled to `.agents/skills/pythonspecialist/SKILL.md`):
+   - **Startup & `.venv`**: `src/bootstrap/__init__.py` enforces local `08-Squad-Agent/.venv` and initializes `(config, logger)` via `microservice_toolbox.init_microservice`. Never add `.parents` `sys.path` climbing loops or legacy `lib.bootstrap` wrappers.
+   - **Granular CamelCase Imports (`--strict-imports`)**: Every non-test file in `src/` MUST pass `validate_compliance.py --strict-imports src/` (single-line granular camelCase aliases for external/stdlib imports; unaliased internal imports).
+   - **Portable `pathlib` Paths**: Use `pathlib.Path` / `.as_posix()` and `PureWindowsPath` (never `.replace("\\", "/")` or `os.sep` normalization).
+   - **Formatting**: Triple-Block header (`ESSENTIAL PROCESS`, `DATA FLOW`, `KEY PARAMETERS`) + **95-dash** dividers (`# ---...`).
+2. **Dynamic Discovery & Fail-Fast**: Never hardcode ports, IP addresses, or static fleet repo lists; resolve capabilities from `AppConfig` and fleet topology dynamically from `inventory.json` / `service-registry.json` / Docker YAML slices.
+3. **Satellite Brain Sovereignty & Multi-Tenant NATS**: Pass `--dest` and `--brain` for satellite brains; partition NATS chat topics by `bastien-antigravity.{brain_id}.squad.chat` with compound tags `@{target_brain}:{role}` for cross-brain routing.
+4. **Authoritative Exchange Contracts & AutoRepair**: Keep `src/rest/contracts.py` synchronized with live FastAPI routes, `squad_control.proto`, NATS topics, and PostgreSQL DDLs; keep `src/agents/autorepair.py` gated by `/tmp` `git worktree` verification and the 3-strike circuit breaker.
 
 
 

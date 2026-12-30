@@ -18,7 +18,7 @@ KEY PARAMETERS:
 
 from os import environ as osEnviron
 from pathlib import Path as pathPath
-from socket import AF_INET as socketAF_INET, SOCK_STREAM as socketSOCK_STREAM, socket as socketSocket
+from socket import AF_INET as socketAfInet, SOCK_STREAM as socketSockStream, socket as socketSocket
 from typing import Any as typeAny, Set as typeSet, Tuple as typeTuple
 
 from src import bootstrap
@@ -29,7 +29,7 @@ from src import bootstrap
 def is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
     """Checks whether a port is currently open and accepting connections."""
     try:
-        with socketSocket(socketAF_INET, socketSOCK_STREAM) as s:
+        with socketSocket(socketAfInet, socketSockStream) as s:
             s.settimeout(0.3)
             return s.connect_ex((host, port)) == 0
     except OSError:

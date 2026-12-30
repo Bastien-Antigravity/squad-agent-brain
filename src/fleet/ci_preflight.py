@@ -26,7 +26,7 @@ from pathlib import Path as pathlibPath
 from re import MULTILINE as reMultiline, search as reSearch
 from shutil import which as shutilWhich
 from subprocess import TimeoutExpired as subprocessTimeoutExpired, run as subprocessRun
-from sys import executable as sysExecutable
+from sys import base_prefix as sysBasePrefix, executable as sysExecutable
 from typing import (
     Any as typeAny,
     Callable as typeCallable,
@@ -128,24 +128,35 @@ def _run_preflight_cmd(
 # -----------------------------------------------------------------------------------------------
 
 
-def _resolve_python_and_ruff(*, mod_dir: pathlibPath, repo_path: pathlibPath, path_env: str) -> typeTuple[str, typeOptional[str]]:
+def _resolve_python_and_ruff(*, mod_dir: pathlibPath, repo_path: pathlibPath, path_env: str) -> typeTuple[typeOptional[str], typeOptional[str]]:
     """Resolves the project virtualenv Python interpreter and ruff executable when available."""
-    py_rel = ("Scripts", "python.exe") if osName == "nt" else ("bin", "python3")
+    py_candidates = (
+        (("Scripts", "python.exe"),)
+        if osName == "nt"
+        else (("bin", "python"), ("bin", "python3"))
+    )
     ruff_rel = ("Scripts", "ruff.exe") if osName == "nt" else ("bin", "ruff")
 
-    py_bin = sysExecutable
+    py_bin: typeOptional[str] = None
     ruff_bin: typeOptional[str] = None
     for base in (mod_dir, repo_path):
-        cand_py = base / ".venv" / py_rel[0] / py_rel[1]
-        if cand_py.is_file():
-            py_bin = str(cand_py)
-            cand_ruff = base / ".venv" / ruff_rel[0] / ruff_rel[1]
-            if cand_ruff.is_file():
-                ruff_bin = str(cand_ruff)
+        for rel_parts in py_candidates:
+            cand_py = base / ".venv" / rel_parts[0] / rel_parts[1]
+            if cand_py.is_file():
+                py_bin = str(cand_py)
+                cand_ruff = base / ".venv" / ruff_rel[0] / ruff_rel[1]
+                if cand_ruff.is_file():
+                    ruff_bin = str(cand_ruff)
+                break
+        if py_bin is not None:
             break
 
     if ruff_bin is None:
         ruff_bin = shutilWhich("ruff", path=path_env)
+    if ruff_bin is None:
+        base_ruff = pathlibPath(sysBasePrefix) / ruff_rel[0] / ruff_rel[1]
+        if base_ruff.is_file():
+            ruff_bin = str(base_ruff)
 
     return py_bin, ruff_bin
 
@@ -326,6 +337,23 @@ def _run_python_preflight(
             path_env=base_env.get("PATH", ""),
         )
         suites += 1
+
+        if py_bin is None:
+            mk_path = mod_dir / "Makefile"
+            has_setup_target = (
+                mk_path.is_file()
+                and bool(reSearch(r"^setup:", mk_path.read_text(encoding="utf-8", errors="ignore"), flags=reMultiline))
+            )
+            is_exec_app = (mod_dir / "main.py").is_file() or has_setup_target
+            if is_exec_app:
+                errors.append({
+                    "rule": "PREFLIGHT_PYTHON_VENV_MISSING",
+                    "file": str(mod_dir),
+                    "line": 1,
+                    "message": f"Missing local .venv in {rel_dir}. Run 'make setup' in {mod_dir} first.",
+                })
+                continue
+            py_bin = sysExecutable
 
         if ruff_bin:
             rc_ruff, out_ruff, err_ruff = _run_preflight_cmd(

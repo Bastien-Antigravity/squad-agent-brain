@@ -13,22 +13,13 @@ KEY PARAMETERS:
 None (Read-only mapping utility).
 """
 
-from sys import exit as sysExit, path as sysPath
-from pathlib import Path as pathPath
+from sys import exit as sysExit
 from os import walk as osWalk
 from os.path import join as osPathJoin, exists as osPathExists
 from re import MULTILINE as reMultiline, search as reSearch
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in pathPath(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sysPath.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
 
-bootstrap_microservice(__file__, app_name="squad_agent_map_feats")
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_map_feats")
 
 from lib.orchestration_lib import setup_terminal, resolve_vault_and_workspace, get_logger
 

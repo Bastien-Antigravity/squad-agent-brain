@@ -1,14 +1,40 @@
 VERSION := $(strip $(shell cat VERSION.txt))
 $(if $(VERSION),,$(error VERSION.txt is missing or empty))
 
-PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+VENV_DIR := .venv
+REQ_FILE ?= requirements.txt
+ifeq ($(OS),Windows_NT)
+	VENV_PYTHON := $(VENV_DIR)/Scripts/python.exe
+	SYS_PYTHON ?= python
+else
+	VENV_PYTHON := $(VENV_DIR)/bin/python
+	SYS_PYTHON ?= python3
+endif
 
-.PHONY: all build-lib test run clean version
+.PHONY: all setup build-lib check-venv test run verify clean version
 
-all: test
+all: verify
 
 version:
 	@echo $(VERSION)
+
+check-venv:
+	@if [ ! -f "$(VENV_PYTHON)" ]; then \
+		echo "ERROR: Local virtual environment (.venv) not found in $(CURDIR). Run 'make setup' first." >&2; \
+		exit 1; \
+	fi
+	@"$(VENV_PYTHON)" -c "import pathlib, sys; expected = pathlib.Path('$(VENV_DIR)').resolve(); active = pathlib.Path(sys.prefix).resolve(); assert active == expected, f'Expected venv {expected}, active {active}'" || { \
+		echo "ERROR: Interpreter '$(VENV_PYTHON)' is not bound to $(CURDIR)/$(VENV_DIR). Run 'make setup' to recreate it." >&2; \
+		exit 1; \
+	}
+
+setup: build-lib
+	@echo "Setting up local virtual environment for 08-Squad-Agent (version $(VERSION))..."
+	@if [ ! -f "$(VENV_PYTHON)" ]; then \
+		$(SYS_PYTHON) -m venv "$(VENV_DIR)"; \
+	fi
+	"$(VENV_PYTHON)" -m pip install --upgrade pip setuptools wheel
+	"$(VENV_PYTHON)" -m pip install -r "$(REQ_FILE)"
 
 build-lib:
 	@echo "Ensuring shared ecosystem CGO libraries in $(HOME)/.bastien/lib..."
@@ -62,13 +88,28 @@ build-lib:
 	ensure_lib "universal-logger" "libunilog" "./src/cgo_bridge" "universal-logger/libunilog" "$$UNIVERSAL_LOGGER_SHA"; \
 	ensure_lib "distributed-config" "libdistconf" "./cmd/libdistconf" "distributed-config/distconf/libdistconf" "$$DISTRIBUTED_CONFIG_SHA"
 
-test:
+test: check-venv
 	@echo "Running tests for 08-Squad-Agent (version $(VERSION))..."
-	$(PYTHON) -m pytest tests/
+	"$(VENV_PYTHON)" -m pytest tests/
 
-run:
-	$(PYTHON) main.py
+run: check-venv
+	"$(VENV_PYTHON)" main.py $(ARGS)
+
+verify: check-venv
+	@echo "Verifying 08-Squad-Agent (lint, compliance, unit tests)..."
+	@if "$(VENV_PYTHON)" -c "import ruff" 2>/dev/null; then \
+		"$(VENV_PYTHON)" -m ruff check --select F811,F821 .; \
+	else \
+		RUFF_BIN=$$("$(VENV_PYTHON)" -c "import pathlib, shutil, sys; b = pathlib.Path(sys.base_prefix) / ('Scripts/ruff.exe' if sys.platform == 'win32' else 'bin/ruff'); print(b if b.is_file() else (shutil.which('ruff') or ''))"); \
+		if [ -z "$$RUFF_BIN" ]; then \
+			echo "ERROR: ruff is not installed in $(VENV_DIR). Run 'make setup' first." >&2; \
+			exit 1; \
+		fi; \
+		"$$RUFF_BIN" check --select F811,F821 .; \
+	fi
+	"$(VENV_PYTHON)" src/auditing/validate_compliance.py --strict-imports src/
+	$(MAKE) test
 
 clean:
 	@echo "Cleaning cache and bytecode..."
-	@rm -rf __pycache__ src/**/__pycache__ tests/__pycache__ .pytest_cache
+	@rm -rf __pycache__ src/**/__pycache__ tests/__pycache__ .pytest_cache .ruff_cache

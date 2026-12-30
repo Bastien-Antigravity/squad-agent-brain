@@ -17,21 +17,14 @@ KEY PARAMETERS:
 - fix: Boolean flag indicating whether to auto-repair drifted agent definitions.
 """
 
-from sys import exit as sysExit, path as sysPath
-from pathlib import Path as pathPath
-from re import sub as reSub, DOTALL as reDOTALL, IGNORECASE as reIGNORECASE
 from argparse import ArgumentParser as argparseArgumentParser
-try:
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
-except ImportError:
-    for parent in pathPath(__file__).resolve().parents:
-        toolbox_py = parent / "microservice-toolbox" / "python"
-        if toolbox_py.exists():
-            sysPath.insert(0, str(toolbox_py))
-            break
-    from microservice_toolbox.utils.bootstrap import bootstrap_microservice
+from pathlib import Path as pathPath
+from re import DOTALL as reDOTALL, IGNORECASE as reIGNORECASE, sub as reSub
+from sys import exit as sysExit
 
-bootstrap_microservice(__file__, app_name="squad_agent_check_coherence")
+from microservice_toolbox.utils.bootstrap import bootstrap_microservice as toolboxBootstrapMicroservice
+
+toolboxBootstrapMicroservice(__file__, app_name="squad_agent_check_coherence")
 
 from lib.orchestration_lib import setup_terminal, resolve_vault_and_workspace, get_logger
 
