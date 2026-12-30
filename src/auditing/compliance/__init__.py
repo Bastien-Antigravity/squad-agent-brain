@@ -23,6 +23,7 @@ from .infra_rules import (
     audit_tier1_distconf_dynamism_impl,
     audit_tier2_flexible_logger_dynamism_impl,
     audit_tier2_toolbox_dynamism_impl,
+    audit_tier2_universal_logger_dynamism_impl,
     audit_toolbox_bypass_impl,
     audit_top_level_sys_path_climbing_impl,
     audit_unit_test_isolation_impl,

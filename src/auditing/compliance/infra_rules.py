@@ -950,6 +950,96 @@ def audit_tier2_flexible_logger_dynamism_impl(
 
 # -----------------------------------------------------------------------------------------------
 
+_UNILOG_GO_ENV_CALL_RE = reCompile(r"""\bos\.(?:Getenv|LookupEnv)\s*\(""")
+_UNILOG_FORBIDDEN_FALLBACK_RE = reCompile(
+    r"""(?:app_name\s*(?::\s*str\s*)?=\s*["'](?:python-app|cpp-app)["']|getattr\s*\(\s*cls\s*,\s*s\.upper\(\)\s*,\s*cls\.INFO\s*\)|\bUniLog_Config_Get_Safe\b)"""
+)
+
+
+def audit_tier2_universal_logger_dynamism_impl(
+    *,
+    file_path: pathPath,
+    ext: str,
+    filename: str,
+    is_test_file: bool,
+    lines: typeList[str],
+) -> typeList[typeDict[str, typeAny]]:
+    """Enforces pure AppConfig dynamism and zero silent fallbacks inside Tier-2 universal-logger."""
+    violations: typeList[typeDict[str, typeAny]] = []
+    if is_test_file or "universal-logger" not in file_path.parts:
+        return violations
+    if ext not in (".go", ".py", ".rs", ".cpp", ".hpp", ".h", ".c"):
+        return violations
+    if filename == "parity-audit.py" or "scripts" in file_path.parts:
+        return violations
+
+    parts = file_path.parts
+    ul_idx = parts.index("universal-logger")
+    rel_parts = parts[ul_idx + 1 :]
+    is_cgo_bridge = len(rel_parts) >= 2 and rel_parts[0] == "src" and rel_parts[1] == "cgo_bridge"
+    is_sdk_prod = (
+        (len(rel_parts) >= 1 and rel_parts[0] == "src")
+        or (len(rel_parts) >= 3 and rel_parts[0] == "unilog" and rel_parts[1] == "python" and rel_parts[2] == "unilog")
+        or (len(rel_parts) >= 3 and rel_parts[0] == "unilog" and rel_parts[1] == "rust" and rel_parts[2] == "src")
+        or (len(rel_parts) >= 2 and rel_parts[0] == "unilog" and rel_parts[1] == "cpp")
+    )
+    if not is_sdk_prod:
+        return violations
+
+    in_block_comment = False
+    for idx, line in enumerate(lines, 1):
+        prev_line = lines[idx - 2] if idx >= 2 else ""
+        if "safe:ignore" in line or "safe:ignore" in prev_line:
+            continue
+
+        work = line
+        if ext != ".py":
+            if in_block_comment:
+                if "*/" in work:
+                    work = work.split("*/", 1)[1]
+                    in_block_comment = False
+                else:
+                    continue
+            work = reSub(r"/\*.*?\*/", "", work)
+            if "/*" in work:
+                work = work.split("/*", 1)[0]
+                in_block_comment = True
+            code_part = reSub(r"(?<!:)//.*$", "", work)
+        else:
+            code_part = work.split("#", 1)[0]
+
+        if not code_part.strip():
+            continue
+
+        if ext == ".go" and not is_cgo_bridge and reSearch(_UNILOG_GO_ENV_CALL_RE, code_part):
+            violations.append({
+                "file": str(file_path),
+                "line": idx,
+                "rule": "UNILOG_ENV_OR_FALLBACK_LEAK",
+                "message": (
+                    "Prohibited os.Getenv/LookupEnv outside src/cgo_bridge/ in Tier-2 universal-logger. "
+                    "Consume validated AppConfig/BootstrapOptions instead of ad-hoc runtime env reads."
+                ),
+            })
+            continue
+
+        fb_match = reSearch(_UNILOG_FORBIDDEN_FALLBACK_RE, code_part)
+        if fb_match:
+            violations.append({
+                "file": str(file_path),
+                "line": idx,
+                "rule": "UNILOG_ENV_OR_FALLBACK_LEAK",
+                "message": (
+                    f"Prohibited hardcoded fallback or removed unsafe export ({fb_match.group(0)}) in Tier-2 universal-logger. "
+                    "Require explicit non-empty app_name, fail-fast canonical log levels, and UniLog_Config_GetInto."
+                ),
+            })
+
+    return violations
+
+
+# -----------------------------------------------------------------------------------------------
+
 _ABS_PATH_VAR_PREFIXES = ("abs_", "full_", "resolved", "file_path", "target_file", "target_path")
 _ABS_PATH_EXACT_NAMES = frozenset({"path", "p", "f", "abs_path", "full_path", "resolved"})
 

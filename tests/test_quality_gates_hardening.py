@@ -839,3 +839,67 @@ def test_audit_tier2_flexible_logger_dynamism(tmp_path: pathlibPath) -> None:
         content=bad_code,
         lines=bad_code.splitlines(),
     ) == []
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_audit_tier2_universal_logger_dynamism(tmp_path: pathlibPath) -> None:
+    """UNILOG_ENV_OR_FALLBACK_LEAK blocks env reads outside cgo_bridge and silent SDK fallbacks."""
+    from src.auditing.compliance.infra_rules import audit_tier2_universal_logger_dynamism_impl
+
+    # 1. Go env read outside src/cgo_bridge/ must fail
+    ul_go_bad = tmp_path / "universal-logger" / "src" / "bootstrap" / "bad.go"
+    ul_go_bad.parent.mkdir(parents=True)
+    go_bad = 'package bootstrap\nimport "os"\nfunc f() string { return os.Getenv("LOG_DIR") }\n'
+    ul_go_bad.write_text(go_bad, encoding="utf-8")
+    v_go = audit_tier2_universal_logger_dynamism_impl(
+        file_path=ul_go_bad,
+        ext=".go",
+        filename="bad.go",
+        is_test_file=False,
+        lines=go_bad.splitlines(),
+    )
+    assert len(v_go) == 1
+    assert v_go[0]["rule"] == "UNILOG_ENV_OR_FALLBACK_LEAK"
+
+    # 2. C-shared env bridging inside src/cgo_bridge/ is allowed (but UniLog_Config_Get_Safe is blocked)
+    ul_cgo_ok = tmp_path / "universal-logger" / "src" / "cgo_bridge" / "initialize.go"
+    ul_cgo_ok.parent.mkdir(parents=True)
+    cgo_ok = 'package main\nfunc sync() { _ = os.Getenv("LOG_DIR") }\n'
+    ul_cgo_ok.write_text(cgo_ok, encoding="utf-8")
+    assert audit_tier2_universal_logger_dynamism_impl(
+        file_path=ul_cgo_ok,
+        ext=".go",
+        filename="initialize.go",
+        is_test_file=False,
+        lines=cgo_ok.splitlines(),
+    ) == []
+
+    # 3. Python silent fallbacks and hardcoded app_name default must fail
+    ul_py_bad = tmp_path / "universal-logger" / "unilog" / "python" / "unilog" / "facade.py"
+    ul_py_bad.parent.mkdir(parents=True)
+    py_bad = (
+        'def __init__(self, app_name: str = "python-app"):\n'
+        '    return getattr(cls, s.upper(), cls.INFO)\n'
+        '    _ = UniLog_Config_Get_Safe(0)\n'
+    )
+    ul_py_bad.write_text(py_bad, encoding="utf-8")
+    v_py = audit_tier2_universal_logger_dynamism_impl(
+        file_path=ul_py_bad,
+        ext=".py",
+        filename="facade.py",
+        is_test_file=False,
+        lines=py_bad.splitlines(),
+    )
+    assert len(v_py) == 3
+    assert all(v["rule"] == "UNILOG_ENV_OR_FALLBACK_LEAK" for v in v_py)
+
+    # 4. Test files are exempt
+    assert audit_tier2_universal_logger_dynamism_impl(
+        file_path=ul_py_bad,
+        ext=".py",
+        filename="test_facade.py",
+        is_test_file=True,
+        lines=py_bad.splitlines(),
+    ) == []

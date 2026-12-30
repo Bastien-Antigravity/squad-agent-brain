@@ -66,8 +66,8 @@ _REPO_HERMETIC_SANDBOX_SCENARIOS: typeDict[str, typeTuple[str, str]] = {
         "go",
         "^(TestDistributedConfigProtocolCompatibility|TestEcosystemConnectionAndSupervisionStrategies)",
     ),
-    "flexible-logger": ("go", "^(TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn)"),
-    "universal-logger": ("go", "^(TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn)"),
+    "flexible-logger": ("go", "^(TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn|TestFlexibleLoggerDropIn)"),
+    "universal-logger": ("go", "^(TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn|TestUniversalLoggerDropIn)"),
     "microservice-toolbox": (
         "go",
         "^(TestScenario_PolyglotToolingParity|TestCrossRepoOpenMFELifecycleParity|TestSafeSocketRCHardening|TestDistributedConfigLoggerDropIn|TestEcosystemConnectionAndSupervisionStrategies)",
@@ -77,7 +77,7 @@ _REPO_HERMETIC_SANDBOX_SCENARIOS: typeDict[str, typeTuple[str, str]] = {
     "watchdog-agent": ("go", "^(TestEcosystemConnectionAndSupervisionStrategies|TestCrossRepoOpenMFELifecycleParity)"),
     "sandbox-testing": (
         "go",
-        "^(TestScenario_PolyglotToolingParity|TestScenario_DynamicPortShiftingAndZeroHardcodedFallbacks|TestCrossRepoOpenMFELifecycleParity|TestPhase5HybridSecurity$|TestPhase1Hardening|TestDistributedConfigProtocolCompatibility|TestSafeSocketRCHardening|TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn)",
+        "^(TestScenario_PolyglotToolingParity|TestScenario_DynamicPortShiftingAndZeroHardcodedFallbacks|TestCrossRepoOpenMFELifecycleParity|TestPhase5HybridSecurity$|TestPhase1Hardening|TestDistributedConfigProtocolCompatibility|TestSafeSocketRCHardening|TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn|TestFlexibleLoggerDropIn|TestUniversalLoggerDropIn)",
     ),
     "web-interface": (
         "private-go",

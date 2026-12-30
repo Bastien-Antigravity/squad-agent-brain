@@ -78,6 +78,7 @@ try:
         audit_tier1_distconf_dynamism_impl,
         audit_tier2_flexible_logger_dynamism_impl,
         audit_tier2_toolbox_dynamism_impl,
+        audit_tier2_universal_logger_dynamism_impl,
         audit_toolbox_bypass_impl,
         audit_top_level_sys_path_climbing_impl,
         audit_unit_test_isolation_impl,
@@ -110,6 +111,7 @@ except ImportError:
         audit_tier1_distconf_dynamism_impl,
         audit_tier2_flexible_logger_dynamism_impl,
         audit_tier2_toolbox_dynamism_impl,
+        audit_tier2_universal_logger_dynamism_impl,
         audit_toolbox_bypass_impl,
         audit_top_level_sys_path_climbing_impl,
         audit_unit_test_isolation_impl,
@@ -809,6 +811,15 @@ class ComplianceAuditor:
                     file_path=file_path,
                     ext=ext,
                     content=content,
+                    lines=lines,
+                )
+            )
+            violations.extend(
+                audit_tier2_universal_logger_dynamism_impl(
+                    file_path=file_path,
+                    ext=ext,
+                    filename=filename,
+                    is_test_file=is_test_file,
                     lines=lines,
                 )
             )
