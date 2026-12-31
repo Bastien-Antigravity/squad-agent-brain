@@ -70,14 +70,14 @@ _REPO_HERMETIC_SANDBOX_SCENARIOS: typeDict[str, typeTuple[str, str]] = {
     "universal-logger": ("go", "^(TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn|TestUniversalLoggerDropIn)"),
     "microservice-toolbox": (
         "go",
-        "^(TestScenario_PolyglotToolingParity|TestCrossRepoOpenMFELifecycleParity|TestSafeSocketRCHardening|TestDistributedConfigLoggerDropIn|TestEcosystemConnectionAndSupervisionStrategies)",
+        "^(TestScenario_PolyglotToolingParity|TestCrossRepoOpenMFELifecycleParity|TestSafeSocketRCHardening|TestDistributedConfigLoggerDropIn|TestMicroserviceToolboxLoggerDropIn|TestEcosystemConnectionAndSupervisionStrategies)",
     ),
     "notif-server": ("go", "^(TestCrossRepoOpenMFELifecycleParity|TestPhase1Hardening)"),
     "tele-remote": ("go", "^(TestCrossRepoOpenMFELifecycleParity)"),
     "watchdog-agent": ("go", "^(TestEcosystemConnectionAndSupervisionStrategies|TestCrossRepoOpenMFELifecycleParity)"),
     "sandbox-testing": (
         "go",
-        "^(TestScenario_PolyglotToolingParity|TestScenario_DynamicPortShiftingAndZeroHardcodedFallbacks|TestCrossRepoOpenMFELifecycleParity|TestPhase5HybridSecurity$|TestPhase1Hardening|TestDistributedConfigProtocolCompatibility|TestSafeSocketRCHardening|TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn|TestFlexibleLoggerDropIn|TestUniversalLoggerDropIn)",
+        "^(TestScenario_PolyglotToolingParity|TestScenario_DynamicPortShiftingAndZeroHardcodedFallbacks|TestCrossRepoOpenMFELifecycleParity|TestPhase5HybridSecurity$|TestPhase1Hardening|TestDistributedConfigProtocolCompatibility|TestSafeSocketRCHardening|TestSafeSocketLoggerDropIn|TestDistributedConfigLoggerDropIn|TestFlexibleLoggerDropIn|TestUniversalLoggerDropIn|TestMicroserviceToolboxLoggerDropIn)",
     ),
     "web-interface": (
         "private-go",
