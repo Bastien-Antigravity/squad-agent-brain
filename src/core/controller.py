@@ -25,6 +25,7 @@ from asyncio import (
     run as asyncioRun,
     subprocess as asyncioSubprocess,
 )
+from inspect import isawaitable as inspectIsawaitable
 from json import dumps as jsonDumps
 from pathlib import Path as pathPath
 from sys import argv as sysArgv, executable as sysExecutable
@@ -57,6 +58,7 @@ class CommandController(Command):
         if self.pool:
             ensure_fleet_error_schema(self.pool, self.logger)
         self.incident_healer: typeOptional[typeAny] = None
+        self.event_bus: typeOptional[typeAny] = None
         self._telegram_menu: typeOptional[typeAny] = None
         self._background_tasks: set = set()
         self.agents: typeList[typeAny] = []
@@ -93,6 +95,57 @@ class CommandController(Command):
 
     # -----------------------------------------------------------------------------------------------
 
+    async def publish_fleet_state_mutation(
+        self,
+        *,
+        mutation_type: str,
+        payload: typeDict[str, typeAny],
+        brain_id: typeOptional[str] = None,
+    ) -> typeDict[str, typeAny]:
+        """Publishes a durable fleet state mutation via the attached SquadEventBus JetStream transport."""
+        bus = self.event_bus
+        if bus is None:
+            return {"published": False, "durable": False, "reason": "no_event_bus"}
+        pub_fn = getattr(bus, "publish_state_mutation", None)
+        if not callable(pub_fn):
+            return {"published": False, "durable": False, "reason": "unsupported_event_bus"}
+        target_brain = brain_id or self.brain_id
+        try:
+            result = pub_fn(mutation_type=mutation_type, payload=payload, brain_id=target_brain)
+            if inspectIsawaitable(result):
+                result = await result
+            return result if isinstance(result, dict) else {"published": True, "durable": False}
+        except Exception as exc:
+            self.logger.error(f"{self.Name} : Failed to publish fleet state mutation '{mutation_type}': {exc}")
+            return {"published": False, "durable": False, "error": str(exc)}
+
+    # -----------------------------------------------------------------------------------------------
+
+    def _emit_state_mutation_bg(
+        self,
+        *,
+        mutation_type: str,
+        payload: typeDict[str, typeAny],
+        brain_id: typeOptional[str] = None,
+    ) -> None:
+        """Schedules a fleet state mutation publish from synchronous controller methods."""
+        if self.event_bus is None:
+            return
+        coro = self.publish_fleet_state_mutation(
+            mutation_type=mutation_type,
+            payload=payload,
+            brain_id=brain_id,
+        )
+        try:
+            loop = asyncioGetRunningLoop()
+        except RuntimeError:
+            asyncioRun(coro)
+            return
+        task = loop.create_task(coro)
+        self.register_background_task(task, name=f"state_mutation:{mutation_type}")
+
+    # -----------------------------------------------------------------------------------------------
+
     async def start_and_supervise_agents(self, agents: typeList[typeAny]) -> int:
         """
         Starts collaborative agent daemons with explicit lifecycle state tracking
@@ -120,6 +173,14 @@ class CommandController(Command):
             except Exception as exc:
                 self.agent_states[state_key] = "failed"
                 self.logger.error(f"{self.Name} : Agent '{state_key}' failed during startup: {exc}")
+        await self.publish_fleet_state_mutation(
+            mutation_type="agents_supervised",
+            payload={
+                "ready_count": ready_count,
+                "total_agents": len(self.agents),
+                "agent_states": dict(self.agent_states),
+            },
+        )
         return ready_count
 
     # -----------------------------------------------------------------------------------------------
@@ -322,8 +383,12 @@ class CommandController(Command):
         if mode not in MODES:
             return False, f"Invalid mode: {mode}"
         try:
-            success = apply_mode_protocol(mode)
+            success = apply_mode_protocol(mode, vault_root_override=self.repo_root.parent)
             if success:
+                await self.publish_fleet_state_mutation(
+                    mutation_type="mode_switched",
+                    payload={"mode": mode, "mode_name": MODES[mode][0]},
+                )
                 return True, f"Successfully switched to {MODES[mode][0]}"
             return False, "Failed to apply mode protocol"
         except Exception as e:
@@ -470,11 +535,16 @@ class CommandController(Command):
                     self.agent_states[state_key] = "failed"
                     self.logger.error(f"{self.Name} : Failed starting reloaded domain agent '{state_key}': {exc}")
 
-        return {
+        result = {
             "brains": self.list_brains(),
             "added_agents": added_keys,
             "total_agents": len(self.agents),
         }
+        await self.publish_fleet_state_mutation(
+            mutation_type="domain_brains_reloaded",
+            payload={"added_agents": list(added_keys), "total_agents": len(self.agents)},
+        )
+        return result
 
     async def run_subcommand_async(self, cmd_name: str, args: typeList[str]) -> tuple[bool, str]:
         """Triggers a subcommand in a non-blocking background task."""
@@ -682,19 +752,50 @@ class CommandController(Command):
         """Applies an approved AutoRepair proposal and triggers Watchdog service restart."""
         if not self.incident_healer:
             return False, {"error": "AutoRepair coordinator is not initialized."}
-        return await self.incident_healer.approve_incident(incident_id)
+        ok, result = await self.incident_healer.approve_incident(incident_id)
+        if ok:
+            await self.publish_fleet_state_mutation(
+                mutation_type="incident_mutated",
+                payload={"action": "approved", "incident_id": incident_id, "status": result.get("status", "")},
+                brain_id=result.get("brain_id"),
+            )
+        return ok, result
 
     async def reject_incident(self, incident_id: str, reason: str = "") -> tuple[bool, typeDict[str, typeAny]]:
         """Marks an AutoRepair incident proposal as rejected."""
         if not self.incident_healer:
             return False, {"error": "AutoRepair coordinator is not initialized."}
-        return await self.incident_healer.reject_incident(incident_id, reason=reason)
+        ok, result = await self.incident_healer.reject_incident(incident_id, reason=reason)
+        if ok:
+            await self.publish_fleet_state_mutation(
+                mutation_type="incident_mutated",
+                payload={
+                    "action": "rejected",
+                    "incident_id": incident_id,
+                    "reason": reason,
+                    "status": result.get("status", ""),
+                },
+                brain_id=result.get("brain_id"),
+            )
+        return ok, result
 
     async def resolve_incident(self, incident_id: str, note: str = "") -> tuple[bool, typeDict[str, typeAny]]:
         """Marks an AutoRepair incident manually resolved without restarting services."""
         if not self.incident_healer:
             return False, {"error": "AutoRepair coordinator is not initialized."}
-        return await self.incident_healer.resolve_incident(incident_id, note=note)
+        ok, result = await self.incident_healer.resolve_incident(incident_id, note=note)
+        if ok:
+            await self.publish_fleet_state_mutation(
+                mutation_type="incident_mutated",
+                payload={
+                    "action": "resolved",
+                    "incident_id": incident_id,
+                    "note": note,
+                    "status": result.get("status", ""),
+                },
+                brain_id=result.get("brain_id"),
+            )
+        return ok, result
 
     def get_autorepair_status(self) -> typeDict[str, typeAny]:
         """Returns runtime AutoRepair enable/disable status, capabilities, and metrics."""
@@ -710,13 +811,28 @@ class CommandController(Command):
             return {"enabled": False, "initialized": False, "error": "AutoRepair coordinator is not initialized."}
         status = self.incident_healer.set_enabled(enabled, reason=reason, auto_apply=auto_apply)
         status["initialized"] = True
+        self._emit_state_mutation_bg(
+            mutation_type="autorepair_toggled",
+            payload={
+                "enabled": bool(status.get("enabled", enabled)),
+                "reason": reason,
+                "auto_apply": status.get("auto_apply"),
+            },
+        )
         return status
 
     def unfreeze_autorepair_service(self, service_name: str, brain_id: typeOptional[str] = None) -> typeDict[str, typeAny]:
         """Resets 3-strike circuit breaker freeze for a service."""
         if not self.incident_healer:
             return {"error": "AutoRepair coordinator is not initialized."}
-        return self.incident_healer.unfreeze_service(service_name, brain_id=brain_id)
+        res = self.incident_healer.unfreeze_service(service_name, brain_id=brain_id)
+        if "error" not in res:
+            self._emit_state_mutation_bg(
+                mutation_type="autorepair_service_unfrozen",
+                payload={"service_name": service_name, "was_frozen": bool(res.get("was_frozen", False))},
+                brain_id=brain_id,
+            )
+        return res
 
     # -----------------------------------------------------------------------------------------------
 

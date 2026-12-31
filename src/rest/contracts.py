@@ -229,6 +229,7 @@ def build_squad_agent_contracts(
     is_default_brain = brain_id in ("obsidian-brain", "root", "main", "")
     chat_topic = f"{prefix}.{brain_id}.squad.chat" if not is_default_brain else f"{prefix}.squad.chat"
     incident_topic = f"{prefix}.{brain_id}.fleet.incident" if not is_default_brain else f"{prefix}.fleet.incident"
+    state_topic = f"{prefix}.{brain_id}.squad.state.>" if not is_default_brain else f"{prefix}.squad.state.>"
 
     rest_addr = config.get_listen_addr("squad_agent") if config is not None else ""
     grpc_addr = config.get_grpc_listen_addr("squad_agent") if config is not None else ""
@@ -326,9 +327,10 @@ def build_squad_agent_contracts(
             operations=[
                 ContractOperation(name="SquadChat", kind="PUB/SUB", target=chat_topic, input="{ session_id, sender, message, brain_id }", description="Multi-agent collaborative chat stream topic"),
                 ContractOperation(name="FleetIncidentSub", kind="SUB", target=incident_topic, input="IncidentEvent JSON", description="Automated incident triage feed from watchdog-agent"),
+                ContractOperation(name="FleetStateMutation", kind="JS_PUB", target=state_topic, input="{ event_id, mutation_type, brain_id, mission_id, timestamp, data }", output="PubAck { stream: SQUAD_FLEET_STATE, seq }", description="Durable NATS JetStream audit stream for fleet state mutations"),
             ],
             schema_format="json",
-            schema=f'{{\n  "chat_topic": "{chat_topic}",\n  "incident_topic": "{incident_topic}",\n  "brain_partition": "{brain_id}"\n}}',
+            schema=f'{{\n  "chat_topic": "{chat_topic}",\n  "incident_topic": "{incident_topic}",\n  "state_stream": "SQUAD_FLEET_STATE",\n  "state_topic": "{state_topic}",\n  "brain_partition": "{brain_id}"\n}}',
         ),
         ExchangeContract(
             id="postgres-memory",

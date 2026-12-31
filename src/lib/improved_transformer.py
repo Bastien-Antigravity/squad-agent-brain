@@ -21,9 +21,8 @@ KEY PARAMETERS:
 
 import ast
 import os
-import sys
 from pathlib import Path
-from typing import Optional, Any, List
+from typing import Optional, Any
 from re import sub as reSub, search as reSearch, match as reMatch, MULTILINE as reMULTILINE, DOTALL as reDOTALL
 
 # -----------------------------------------------------------------------------

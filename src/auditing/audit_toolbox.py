@@ -88,7 +88,7 @@ PROMOTION_PATTERNS: typeDict[str, typeTuple[str, str, str]] = {
         "TimescaleDB/PostgreSQL verify-full mTLS DSN & SSLContext builder duplicated across services.",
     ),
     "grpc_auto_hello_mtls": (
-        r"DynamicTransportCredentials|peekTLSClientHello|isTLSClientHello",
+        r"\b(?:peekTLSClientHello|isTLSClientHello)\b",
         "microservice-toolbox/go/pkg/network",
         "gRPC dual-mode auto-hello (mTLS + local plaintext) credentials duplicated across Go services.",
     ),
@@ -395,6 +395,8 @@ def discover_toolbox_promotion_candidates(
                     continue
                 cleaned = _strip_comments_and_docstrings(ext=fp.suffix.lower(), content=raw)
                 for pat_key, rx in compiled.items():
+                    if pat_key == "grpc_auto_hello_mtls" and "microservice-toolbox/go/pkg/network" in raw:
+                        continue
                     if reSearch(rx, cleaned):
                         rel_str = fp.relative_to(workspace_root).as_posix()
                         hits_by_pattern[pat_key].setdefault(svc_name, []).append(rel_str)

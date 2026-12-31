@@ -893,8 +893,8 @@ class ComplianceAuditor:
                         "rule": rule_code,
                         "message": f"{bf.get('title', '')} — {bf.get('recommendation', '')}",
                     })
-            except Exception:
-                pass
+            except (SyntaxError, OSError):
+                return violations
 
         return violations
 
@@ -975,11 +975,12 @@ class ComplianceAuditor:
             by_file.setdefault(v["file"], []).append(v)
 
         for file_str, v_list in by_file.items():
-            rel_file = file_str
-            try:
-                rel_file = str(Path(file_str).relative_to(self.workspace_root))
-            except ValueError:
-                pass
+            file_path_obj = Path(file_str)
+            rel_file = (
+                str(file_path_obj.relative_to(self.workspace_root))
+                if file_path_obj.is_relative_to(self.workspace_root)
+                else file_str
+            )
             output.append(f"📁 [{rel_file}] ({len(v_list)} violations):")
             for item in v_list:
                 line_str = f"Line {item['line']}" if item['line'] > 0 else "File header"

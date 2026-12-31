@@ -44,6 +44,18 @@ class SquadEventBus:
 
     # -----------------------------------------------------------------------------------------------
 
+    async def publish_state_mutation(
+        self,
+        *,
+        mutation_type: str,
+        payload: typingDict[str, typingAny],
+        brain_id: typingOptional[str] = None,
+    ) -> typingDict[str, typingAny]:
+        """Publishes a durable fleet state mutation event onto NATS JetStream."""
+        raise NotImplementedError
+
+    # -----------------------------------------------------------------------------------------------
+
     async def subscribe(
         self,
         topic: str,

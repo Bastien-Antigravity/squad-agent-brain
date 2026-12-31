@@ -67,20 +67,22 @@ def audit_worktree_safety(
             return False
 
         full_file = repo_path / path_obj
-        if full_file.is_file():
-            try:
-                sample = full_file.read_text(encoding="utf-8", errors="ignore")[:262144]
-                if reSearch(
-                    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]{64,}-----END [A-Z0-9 ]*PRIVATE KEY-----",
-                    sample,
-                ):
-                    commander._log(
-                        f"[{repo_name}] Security block: plaintext private key detected in '{rel_path}'",
-                        "error",
-                    )
-                    return False
-            except OSError as e:
-                commander._log(f"[{repo_name}] Unable to inspect '{rel_path}': {e}", "warning")
+        try:
+            sample = full_file.read_text(encoding="utf-8", errors="ignore")[:262144]
+        except (FileNotFoundError, IsADirectoryError):
+            continue
+        except OSError as e:
+            commander._log(f"[{repo_name}] Unable to inspect '{rel_path}': {e}", "warning")
+            continue
+        if reSearch(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]{64,}-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            sample,
+        ):
+            commander._log(
+                f"[{repo_name}] Security block: plaintext private key detected in '{rel_path}'",
+                "error",
+            )
+            return False
 
     return True
 

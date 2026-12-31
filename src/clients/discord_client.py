@@ -16,15 +16,17 @@ KEY PARAMETERS:
   - token:    Discord bot authentication token.
 """
 
-import sys
-from typing import Any, Optional
-from os import getenv
+from asyncio import create_task as asyncioCreateTask
+from inspect import isawaitable as inspectIsawaitable
+from os import getenv as osGetenv
+from re import search as reSearch
+from typing import Any as typeAny, Optional as typeOptional
 
 try:
-    import discord
+    import discord as discordLib
     HAS_DISCORD = True
 except ImportError:
-    discord = None
+    discordLib = None
     HAS_DISCORD = False
 
 # -----------------------------------------------------------------------------------------------
@@ -34,57 +36,61 @@ class DiscordClient:
     Discord bot client interface mapping channels to unified controller scopes.
     """
 
-    def __init__(self, *, config: Any, logger: Any, controller: Any):
+    Name = "DiscordClient"
+
+    def __init__(self, *, config: typeAny, logger: typeAny, controller: typeAny):
         self.config = config
         self.logger = logger
         self.controller = controller
         self.token = self._resolve_token()
         self.channel_id = self._resolve_channel_id()
-        self.client: Optional[Any] = None
+        self.client: typeOptional[typeAny] = None
         if HAS_DISCORD and self.token:
             self._setup_bot()
 
     # -----------------------------------------------------------------------------------------------
 
-    def _resolve_token(self) -> Optional[str]:
-        """Resolves the Discord bot token from environment or settings file."""
-        token = getenv("DISCORD_BOT_TOKEN")
-        if not token and hasattr(self.config, "data"):
-            squad_cfg = self.config.data.get("squad_agent", {}) or self.config.data.get("capabilities", {}).get("squad_agent", {})
-            settings = squad_cfg.get("discord", {}) if isinstance(squad_cfg, dict) else {}
-            token = settings.get("bot_token") or settings.get("token")
+    def _resolve_token(self) -> typeOptional[str]:
+        """Resolves the Discord bot token from environment or validated AppConfig."""
+        token = osGetenv("DISCORD_BOT_TOKEN")
+        if not token:
+            cfg_data = self.config.data if self.config is not None else {}
+            if isinstance(cfg_data, dict):
+                squad_cfg = cfg_data.get("squad_agent", {}) or cfg_data.get("capabilities", {}).get("squad_agent", {})
+                settings = squad_cfg.get("discord", {}) if isinstance(squad_cfg, dict) else {}
+                token = settings.get("bot_token") or settings.get("token")
         if token and "${" in token and "}" in token:
-            import re
-            m = re.search(r':-?([^}]+)', token)
+            m = reSearch(r':-?([^}]+)', token)
             if m:
                 token = m.group(1)
-        if token and hasattr(self.config, "decrypt_secret"):
+        if token and self.config is not None:
             try:
                 token = self.config.decrypt_secret(str(token).strip())
             except Exception as err:
-                self.logger.error(f"DiscordClient : Failed to decrypt discord.bot_token: {err}")
+                self.logger.error(f"{self.Name} : Failed to decrypt discord.bot_token: {err}")
                 return None
         return str(token).strip() if token else None
 
     # -----------------------------------------------------------------------------------------------
 
-    def _resolve_channel_id(self) -> Optional[str]:
+    def _resolve_channel_id(self) -> typeOptional[str]:
         """Resolves and decrypts the designated Discord channel ID for squad chat monitoring."""
-        ch_id = getenv("DISCORD_CHANNEL_ID")
-        if not ch_id and hasattr(self.config, "data"):
-            squad_cfg = self.config.data.get("squad_agent", {}) or self.config.data.get("capabilities", {}).get("squad_agent", {})
-            settings = squad_cfg.get("discord", {}) if isinstance(squad_cfg, dict) else {}
-            ch_id = settings.get("channel_id")
+        ch_id = osGetenv("DISCORD_CHANNEL_ID")
+        if not ch_id:
+            cfg_data = self.config.data if self.config is not None else {}
+            if isinstance(cfg_data, dict):
+                squad_cfg = cfg_data.get("squad_agent", {}) or cfg_data.get("capabilities", {}).get("squad_agent", {})
+                settings = squad_cfg.get("discord", {}) if isinstance(squad_cfg, dict) else {}
+                ch_id = settings.get("channel_id")
         if ch_id and "${" in str(ch_id):
-            import re
-            m = re.search(r':-?([^}]+)', str(ch_id))
+            m = reSearch(r':-?([^}]+)', str(ch_id))
             if m:
                 ch_id = m.group(1)
-        if ch_id and hasattr(self.config, "decrypt_secret"):
+        if ch_id and self.config is not None:
             try:
                 ch_id = self.config.decrypt_secret(str(ch_id).strip())
             except Exception as err:
-                self.logger.error(f"DiscordClient : Failed to decrypt discord.channel_id: {err}")
+                self.logger.error(f"{self.Name} : Failed to decrypt discord.channel_id: {err}")
                 return None
         return str(ch_id).strip() if ch_id else None
 
@@ -131,21 +137,20 @@ class DiscordClient:
             except Exception as e:
                 self.logger.warning(f"DiscordClient : Failed to relay squad event to Discord channel {self.channel_id}: {e}")
 
-        import inspect
         res = event_bus.subscribe("bastien-antigravity.squad.chat", callback=squad_event_callback)
-        if inspect.isawaitable(res):
+        if inspectIsawaitable(res):
             await res
         res_wildcard = event_bus.subscribe("bastien-antigravity.*.squad.chat", callback=squad_event_callback)
-        if inspect.isawaitable(res_wildcard):
+        if inspectIsawaitable(res_wildcard):
             await res_wildcard
 
     # -----------------------------------------------------------------------------------------------
 
     def _setup_bot(self) -> None:
         """Configures the discord.py client and registers handlers."""
-        intents = discord.Intents.default()
+        intents = discordLib.Intents.default()
         intents.message_content = True
-        self.client = discord.Client(intents=intents)
+        self.client = discordLib.Client(intents=intents)
 
         # -------------------------------------------------------------------------------------------
         @self.client.event
@@ -153,12 +158,11 @@ class DiscordClient:
             self.logger.info("DiscordClient : Logged in as {0.user}".format(self.client))
             if self.channel_id:
                 self.logger.info(f"DiscordClient : Monitoring squad chat and mirroring to channel {self.channel_id}")
-                import asyncio
-                asyncio.create_task(self._stream_squad_events_to_discord())
+                asyncioCreateTask(self._stream_squad_events_to_discord())
 
         # -------------------------------------------------------------------------------------------
         @self.client.event
-        async def on_message(message: Any) -> None:
+        async def on_message(message: typeAny) -> None:
             # Prevent bot self-triggering
             if message.author == self.client.user:
                 return

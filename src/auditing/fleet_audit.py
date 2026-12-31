@@ -5,17 +5,19 @@
 """
 ESSENTIAL PROCESS:
 Unified Polyglot Fleet Compliance Orchestrator (`fleet-audit` / `./fleet.sh audit`).
-Executes all 5 deterministic mechanical compliance gates in a single pass while strictly
-separating hard ERRORs (exit 1) from evolutionary ADVISORIES (exit 0):
-1. Code Compliance (`validate-compliance`): Headers, ports, hosts, schemas, manifests, toolbox bypass.
+Executes all 6 default deterministic mechanical compliance gates (plus optional Gate 7 `--with-tests`)
+in a single pass while strictly separating hard ERRORs (exit 1) from evolutionary ADVISORIES (exit 0):
+1. Code Compliance (`validate-compliance`): Headers, strict Python imports & lean rules, ports, hosts, schemas, manifests, toolbox bypass.
 2. Dead-Code Audit (`audit-dead-code`): Go staticcheck U1000 + Rust cargo dead_code + Python ruff F401/F811/F841.
 3. Debloat Audit (`debloat-audit`): Differential AST anti-defensive / concurrency-bloat checks.
 4. Architecture Audit (`audit-architecture`): SoC ring DAG, Tier 0-4 DAG, Config/secret parity, 0-removed-tests.
 5. Toolbox Governance (`audit-toolbox`): Bypass enforcement, polyglot SDK parity & Rule-of-Three promotion radar.
+6. Secret & Credential Hygiene (`audit-secret-leakage`): Source, staged file, and YAML ENC(...) leak verification.
+7. Unit Tests (`--with-tests` / `ci-preflight`, optional): CI-aligned polyglot unit-test execution.
 
 DATA FLOW:
 1. Resolves target repository path (or full fleet inventory when --fleet or no target is given).
-2. Runs all 5 audit engines in order and normalizes error/advisory totals per gate.
+2. Runs all 6 default audit engines (and optional unit_tests gate) in order and normalizes error/advisory totals per gate.
 3. Emits pure JSON (--json) or a concise summary table and exits 1 iff aggregate total_errors > 0.
 
 KEY PARAMETERS:
@@ -62,7 +64,7 @@ def _run_compliance_gate(
     auditor = ComplianceAuditor(workspace_root=workspace_root)
     violations: typeList[typeDict[str, typeAny]] = []
     for rp in repo_paths:
-        violations.extend(auditor.audit_path(rp))
+        violations.extend(auditor.audit_path(rp, strict_imports=True, strict_lean=True))
     return {
         "status": "pass" if len(violations) == 0 else "fail",
         "repos_audited": len(repo_paths),
@@ -213,7 +215,7 @@ def run_fleet_audit(
     include_unreachable: bool = False,
     with_tests: bool = False,
 ) -> typeDict[str, typeAny]:
-    """Orchestrates all 5 mechanical audit gates and aggregates pass/fail counts."""
+    """Orchestrates all 6 default mechanical audit gates (plus optional unit_tests) and aggregates pass/fail counts."""
     vault_root, workspace_root = resolve_vault_and_workspace(__file__)
     if is_fleet:
         repo_paths = load_fleet_code_repos(vault_root=vault_root, workspace_root=workspace_root)

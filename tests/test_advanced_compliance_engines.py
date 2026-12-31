@@ -527,3 +527,44 @@ def test_sync_repo_python_and_ffi_locks(tmp_path: Path) -> None:
     assert f"@{new_mt}#subdirectory=python" in req_txt.read_text(encoding="utf-8")
     assert f"@{new_ul}#subdirectory=unilog/python" in req_txt.read_text(encoding="utf-8")
     assert f"@{new_ul}#subdirectory=unilog/python" in pyproj.read_text(encoding="utf-8")
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_audit_toolbox_grpc_auto_hello_ignores_toolbox_consumers(tmp_path: Path) -> None:
+    """Promotion radar skips Go services already delegating DynamicTransportCredentials to microservice-toolbox."""
+    ws = tmp_path / "ws"
+    vault = ws / "obsidian-brain"
+    repo_ctl = vault / "05-Fleet-Operation" / "00-Repo-Control"
+    repo_ctl.mkdir(parents=True)
+    (repo_ctl / "inventory.json").write_text(
+        json.dumps({
+            "repositories": [
+                {"name": "svc-a", "path": "./svc-a", "repo_type": "level2-microservice"},
+                {"name": "svc-b", "path": "./svc-b", "repo_type": "level2-microservice"},
+            ]
+        }),
+        encoding="utf-8",
+    )
+
+    for svc in ("svc-a", "svc-b"):
+        src_dir = ws / svc / "src"
+        src_dir.mkdir(parents=True)
+        (src_dir / "grpc.go").write_text(
+            'package src\n'
+            'import toolbox_network "github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/network"\n'
+            'func initCreds() { _, _ = toolbox_network.NewDynamicTransportCredentials("127.0.0.1", toolbox_network.TLSPolicy{}) }\n',
+            encoding="utf-8",
+        )
+
+    assert discover_toolbox_promotion_candidates(workspace_root=ws, vault_root=vault) == []
+
+    # Bespoke unpromoted byte-peeking in >= 2 services must still trigger the advisory
+    for svc in ("svc-a", "svc-b"):
+        (ws / svc / "src" / "custom_peek.go").write_text(
+            "package src\nfunc peekTLSClientHello(b byte) bool { return b == 0x16 }\n",
+            encoding="utf-8",
+        )
+    advisories = discover_toolbox_promotion_candidates(workspace_root=ws, vault_root=vault)
+    assert any(a["pattern"] == "grpc_auto_hello_mtls" for a in advisories)

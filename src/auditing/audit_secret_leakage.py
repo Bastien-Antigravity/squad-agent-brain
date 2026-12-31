@@ -79,6 +79,23 @@ SOURCE_SECRET_PATTERNS = (
 
 # -----------------------------------------------------------------------------------------------
 
+def _safe_is_dir(path: pathlibPath) -> bool:
+    """Returns True if path is an accessible directory; returns False on PermissionError/OSError."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def _safe_is_file(path: pathlibPath) -> bool:
+    """Returns True if path is an accessible regular file; returns False on PermissionError/OSError."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+# -----------------------------------------------------------------------------------------------
+
 class SecretLeakAuditor:
     Name = "SecretLeakAuditor"
 
@@ -90,12 +107,15 @@ class SecretLeakAuditor:
     def _resolve_private_keys(self, *, explicit_key: typeOptional[pathlibPath] = None) -> typeList[pathlibPath]:
         """Resolves sovereign and Phase 2 per-service scoped RSA private keys strictly outside Git."""
         candidates: typeList[pathlibPath] = []
-        if explicit_key and explicit_key.exists():
+        if explicit_key and _safe_is_file(explicit_key):
             candidates.append(explicit_key)
         env_key_path = osEnviron.get("BASTIEN_PRIVATE_KEY_PATH")
         if env_key_path:
-            p = pathlibPath(env_key_path).expanduser().resolve()
-            if p.exists() and p not in candidates:
+            try:
+                p = pathlibPath(env_key_path).expanduser().resolve()
+            except OSError:
+                p = None
+            if p and _safe_is_file(p) and p not in candidates:
                 candidates.append(p)
         env_keys_dir = osEnviron.get("BASTIEN_KEYS_DIR")
         key_dirs = [
@@ -104,12 +124,16 @@ class SecretLeakAuditor:
             pathlibPath.home() / ".bastien" / "keys",
         ]
         for kd in key_dirs:
-            if kd and kd.is_dir():
-                for pem in sorted(kd.glob("*.pem")):
-                    if pem.is_file() and pem not in candidates:
+            if kd and _safe_is_dir(kd):
+                try:
+                    pems = sorted(kd.glob("*.pem"))
+                except OSError:
+                    continue
+                for pem in pems:
+                    if _safe_is_file(pem) and pem not in candidates:
                         candidates.append(pem)
         for fallback in (pathlibPath("/etc/bastien/private.pem"), pathlibPath.home() / ".bastien" / "keys" / "private.pem"):
-            if fallback.exists() and fallback not in candidates:
+            if _safe_is_file(fallback) and fallback not in candidates:
                 candidates.append(fallback)
         return candidates
 
@@ -125,7 +149,7 @@ class SecretLeakAuditor:
         except Exception:
             return None
         for key_path in self.priv_key_paths:
-            if not key_path.exists():
+            if not _safe_is_file(key_path):
                 continue
             try:
                 p = subprocessPopen(

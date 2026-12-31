@@ -19,24 +19,11 @@ KEY PARAMETERS:
 - logger: Unified SquadAgent logger instance.
 """
 
-from datetime import datetime as dtDateTime, timezone as dtTimezone
 from os import chmod as osChmod, listdir as osListdir, makedirs as osMakedirs, remove as osRemove, walk as osWalk
 from os.path import exists as osPathExists, join as osPathJoin
 from re import sub as reSub
 from shutil import move as shutilMove
 from typing import Any as typeAny
-
-# -----------------------------------------------------------------------------------------------
-
-
-def strip_frontmatter(text: str) -> str:
-    """Strips leading YAML frontmatter delimited by '---' from a markdown document."""
-    if text.strip().startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) >= 3:
-            return parts[2].lstrip()
-    return text
-
 
 # -----------------------------------------------------------------------------------------------
 
@@ -121,83 +108,6 @@ def regenerate_agents_impl() -> None:
 # -----------------------------------------------------------------------------------------------
 
 
-def generate_active_rituals_impl(*, vault_root: str, mode_choice: str, logger: typeAny) -> None:
-    """Combines global rituals, mode-specific rituals, and strategic memory into ACTIVE-RITUALS.md."""
-    rituals_dir = osPathJoin(vault_root, "00-AI-Orchestration", "Workflows", "Rituals")
-    active_rituals_path = osPathJoin(vault_root, "00-AI-Orchestration", "Workflows", "ACTIVE-RITUALS.md")
-
-    global_ritual = osPathJoin(rituals_dir, "Ritual-Global.md")
-    mode_ritual = None
-    if mode_choice == "1":
-        mode_ritual = osPathJoin(rituals_dir, "Ritual-SpecFirst.md")
-    elif mode_choice == "3":
-        mode_ritual = osPathJoin(rituals_dir, "Ritual-Fleet.md")
-
-    content = [
-        "---",
-        "microservice: ecosystem-core",
-        "type: ritual",
-        "status: active",
-        "tags:",
-        "- '#zone/0-orchestration'",
-        "- '#tier/ritual'",
-        "---",
-        "# ⚡ ACTIVE SESSION RITUALS",
-        f"> **Mode {mode_choice} Active** | Generated: {dtDateTime.now(dtTimezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}",
-        "\n",
-    ]
-
-    try:
-        with open(global_ritual, "r", encoding="utf-8") as f:
-            content.append(strip_frontmatter(f.read()))
-            content.append("\n---\n")
-    except FileNotFoundError:
-        logger.debug(f"Global ritual not found at {global_ritual}")
-
-    if mode_ritual:
-        try:
-            with open(mode_ritual, "r", encoding="utf-8") as f:
-                content.append(strip_frontmatter(f.read()))
-        except FileNotFoundError:
-            logger.debug(f"Mode ritual not found at {mode_ritual}")
-
-    content.append("\n---\n")
-    content.append("# 🧠 STRATEGIC MEMORY (ACTIVE DECISIONS & PATTERNS)\n")
-    content.append("> Do NOT re-implement or debate rejected features listed in the Anti-Backlog. Follow standard Strategic Patterns.\n")
-
-    anti_backlog_path = osPathJoin(vault_root, "01-Strategic-Nexus", "Anti-Backlog.md")
-    try:
-        with open(anti_backlog_path, "r", encoding="utf-8") as f:
-            content.append("## ❌ The Anti-Backlog (Rejected Choices)")
-            content.append(strip_frontmatter(f.read()))
-            content.append("\n")
-    except FileNotFoundError:
-        logger.debug(f"Anti-Backlog not found at {anti_backlog_path}")
-    except Exception as e:
-        logger.warning(f"Could not read Anti-Backlog: {e}")
-
-    patterns_path = osPathJoin(vault_root, "01-Strategic-Nexus", "Strategic", "Strategic-Patterns.md")
-    try:
-        with open(patterns_path, "r", encoding="utf-8") as f:
-            content.append("## 🛠️ Strategic Patterns (Proven Abstractions)")
-            content.append(strip_frontmatter(f.read()))
-            content.append("\n")
-    except FileNotFoundError:
-        logger.debug(f"Strategic Patterns not found at {patterns_path}")
-    except Exception as e:
-        logger.warning(f"Could not read Strategic Patterns: {e}")
-
-    try:
-        with open(active_rituals_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(content))
-        print(f"✨ Generated session preamble: [[00-AI-Orchestration/Workflows/ACTIVE-RITUALS]] (Level: {mode_choice})")
-    except Exception as e:
-        print(f"⚠️ Warning: Could not generate ACTIVE-RITUALS.md: {e}")
-
-
-# -----------------------------------------------------------------------------------------------
-
-
 def unlock_core_kms_impl(*, vault_root: str, logger: typeAny) -> None:
     """Restores write permissions (0755/0644) to 07-Core-KMS for governance audits and updates."""
     kms_dir = osPathJoin(vault_root, "07-Core-KMS")
@@ -222,32 +132,3 @@ def unlock_core_kms_impl(*, vault_root: str, logger: typeAny) -> None:
                 osChmod(file_path, 0o644)
             except OSError as exc:
                 logger.debug(f"SquadAgent : Could not chmod file '{file_path}': {exc}")
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def protect_core_kms_impl(*, vault_root: str, logger: typeAny) -> None:
-    """Sets 07-Core-KMS directory and files to read-only (0555/0444) as an accidental-edit guardrail."""
-    kms_dir = osPathJoin(vault_root, "07-Core-KMS")
-    if not osPathExists(kms_dir):
-        return
-    print("🔒 Enforcing accidental-modification read-only guardrail on 07-Core-KMS directory...")
-    for root, dirs, files in osWalk(kms_dir):
-        for exclude_dir in [".git", "quick-overview"]:
-            if exclude_dir in dirs:
-                dirs.remove(exclude_dir)
-        for d in dirs:
-            dir_path = osPathJoin(root, d)
-            try:
-                osChmod(dir_path, 0o555)
-            except OSError as exc:
-                logger.debug(f"SquadAgent : Could not protect dir '{dir_path}': {exc}")
-        for f in files:
-            if f.startswith(".git"):
-                continue
-            file_path = osPathJoin(root, f)
-            try:
-                osChmod(file_path, 0o444)
-            except OSError as exc:
-                logger.debug(f"SquadAgent : Could not protect file '{file_path}': {exc}")

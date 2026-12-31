@@ -903,3 +903,44 @@ def test_audit_tier2_universal_logger_dynamism(tmp_path: pathlibPath) -> None:
         is_test_file=True,
         lines=py_bad.splitlines(),
     ) == []
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_secret_leak_auditor_handles_unreadable_key_dirs(tmp_path: pathlibPath) -> None:
+    """SecretLeakAuditor degrades gracefully when external key dirs raise PermissionError."""
+    from unittest.mock import patch as mockPatch
+
+    def _raise_perm(self: pathlibPath) -> bool:
+        raise PermissionError("Operation not permitted")
+
+    with mockPatch.object(pathlibPath, "is_dir", _raise_perm), mockPatch.object(
+        pathlibPath, "is_file", _raise_perm
+    ):
+        auditor = SecretLeakAuditor(workspace_root=tmp_path)
+    assert auditor.priv_key_paths == []
+    assert auditor.priv_key_path is None
+
+
+# -----------------------------------------------------------------------------------------------
+
+
+def test_sovereignty_utc_mandate_skips_normative_prohibitions(tmp_path: pathlibPath) -> None:
+    """validate_utc_mandate ignores normative anti-pattern rules while still flagging real local timestamps."""
+    from src.lib.sovereignty import Sovereignty
+
+    engine = Sovereignty(taxonomy_path=None, workspace_root=tmp_path)
+    standard_doc = (
+        "# 14. Temporal Integrity & Universal UTC Standard\n"
+        "1. **Zero Local Time Ingestion or Storage**: Never log local time.\n"
+        "```python\n"
+        "# Local Time example\n"
+        "```\n"
+    )
+    engine.validate_utc_mandate(standard_doc, "14-Temporal-Integrity-and-UTC-Standard.md")
+    assert engine.warnings == []
+
+    engine.validate_utc_mandate("Standup scheduled at 3:30 PM Local Time.\n", "notes.md")
+    assert len(engine.warnings) == 1
+    assert "Local Time" in engine.warnings[0]

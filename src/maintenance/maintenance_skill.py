@@ -15,7 +15,6 @@ KEY PARAMETERS:
 - WORKSPACE_DIR: The root directory containing all brain repositories.
 - max_sessions: Maximum number of recent session blocks retained during compaction.
 """
-import os
 import re
 import sys
 from pathlib import Path

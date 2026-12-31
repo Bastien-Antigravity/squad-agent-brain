@@ -15,8 +15,6 @@ KEY PARAMETERS:
 - ZONE_MAP: Mapping of folder names to their architectural type and status.
 - VAULT_ROOT: The target directory for hardening.
 """
-import os
-import sys
 from pathlib import Path
 import src.bootstrap as bootstrap
 from os import walk as osWalk

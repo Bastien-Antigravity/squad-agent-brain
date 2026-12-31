@@ -85,15 +85,11 @@ class SquadControlServiceImpl(squad_control_pb2_grpc.SquadControlServiceServicer
                 message=str(e)
             )
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 _grpc_server = None
 
-def get_grpc_server():
-    global _grpc_server
-    return _grpc_server
-
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 async def start_grpc_server(controller, ip, port, logger):
     """Initializes and starts the asynchronous Squad Control gRPC server."""

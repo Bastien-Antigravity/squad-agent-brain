@@ -18,18 +18,14 @@ KEY PARAMETERS:
 - mcp_args: Dynamic arguments for the filesystem MCP server.
 """
 
-from datetime import datetime as dtDatetime, timezone as dtTimezone
-from json import load as jsonLoad
-from os import environ as osEnviron, makedirs as osMakedirs
-from os.path import exists as osPathExists, join as osPathJoin
+from os import environ as osEnviron
 from pathlib import Path as pathPath
-from sys import executable as sysExecutable, exit as sysExit
+from sys import exit as sysExit
 from typing import Any as typeAny, List as typeList, Optional as typeOptional
 
 from microservice_toolbox.utils.bootstrap import (
     ensure_import_paths as toolboxEnsureImportPaths,
     find_vault_root as toolboxFindVaultRoot,
-    get_venv_python as toolboxGetVenvPython,
     prepend_venv_bin as toolboxPrependVenvBin,
 )
 
@@ -38,38 +34,20 @@ script_dir = pathPath(__file__).resolve().parent
 vault_root_path = toolboxFindVaultRoot(str(script_dir))
 toolboxPrependVenvBin(vault_root_path)
 toolboxEnsureImportPaths(script_dir, vault_root_path)
-_venv_python = toolboxGetVenvPython(script_dir.parent.parent)
 vault_root = str(vault_root_path)
 workspace_root = str(vault_root_path.parent)
 
-from src.core.squad_env_setup import (
-    check_environment_impl,
-    check_rag_attached_impl,
-    check_session_health_impl,
-    check_single_repo,
-    ensure_background_services_impl,
-    run_preflight_impl,
-    setup_mcp_impl,
-)
 from src.core.squad_kms_rituals import (
     archive_strat_files_impl,
-    generate_active_rituals_impl,
-    protect_core_kms_impl,
     regenerate_agents_impl,
-    strip_frontmatter,
     unlock_core_kms_impl,
 )
-
 
 try:
     try:
         from src.lib.orchestration_lib import get_logger, get_config
-        from src.core.switch_mode import apply_mode_protocol, MODES
-        from src.core.mission_help import MissionHelper
     except ImportError:
         from lib.orchestration_lib import get_logger, get_config
-        from switch_mode import apply_mode_protocol, MODES
-        from mission_help import MissionHelper
     logger = get_logger("SquadAgent")
 except ImportError:
     print("❌ Error: Could not find required launcher modules in 08-Squad-Agent/")
@@ -77,89 +55,6 @@ except ImportError:
 
 # -----------------------------------------------------------------------------------------------
 
-def log_session_event(message: str) -> None:
-    """Logs a message with timestamp to the session log file."""
-    log_dir = osPathJoin(vault_root, "00-AI-Orchestration", "Logs")
-    if not osPathExists(log_dir):
-        try:
-            osMakedirs(log_dir, exist_ok=True)
-        except OSError as e:
-            logger.warning(f"Could not create session log directory: {e}")
-            return
-            
-    now_utc = dtDatetime.now(dtTimezone.utc)
-    log_file = osPathJoin(log_dir, f"session-{now_utc.strftime('%Y-%m-%d')}.log")
-    timestamp = now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
-    try:
-        with open(log_file, "a", encoding="utf-8") as f:
-            f.write(f"[{timestamp}] {message}\n")
-    except OSError as e:
-        logger.warning(f"Failed to write to session log: {e}")
-
-def get_vault_python() -> str:
-    """Return the vault virtualenv Python when available, otherwise current Python."""
-    return _venv_python if osPathExists(_venv_python) else sysExecutable
-
-# -----------------------------------------------------------------------------------------------
-
-def print_process_manifest_summary() -> None:
-    """
-    Reads process-manifest.json and prints a beautiful status table of all active components.
-    """
-    C_RESET = "\033[0m"
-    C_GREEN = "\033[92m"
-    C_RED = "\033[91m"
-    C_BOLD = "\033[1m"
-
-    manifest_path = osPathJoin(vault_root, "00-AI-Orchestration", "Config", "process-manifest.json")
-    if not osPathExists(manifest_path):
-        print(f"{C_RED}⚠️ Process manifest not found at {manifest_path}{C_RESET}")
-        return
-
-    try:
-        with open(manifest_path, 'r', encoding='utf-8') as f:
-            manifest = jsonLoad(f)
-    except (OSError, ValueError) as e:
-        logger.error(f"⚠️ Error loading process manifest: {e}")
-        return
-
-    print("\n" + "═"*75)
-    print(f"📊 {C_BOLD}BASTIEN-ANTIGRAVITY: MULTIDIMENSIONAL PROCESS REGISTRY SUMMARY{C_RESET}")
-    print("═"*75)
-    
-    header_format = "{:<20} {:<10} {:<32} {:<10}"
-    print(C_BOLD + header_format.format("Component Name", "Type", "Trigger Condition", "Status") + C_RESET)
-    print("─"*75)
-
-    all_ok = True
-    for category in ["processes", "agents", "concepts"]:
-        elements = manifest.get(category, [])
-        for el in elements:
-            name = el.get("name", "Unknown")
-            trigger = el.get("trigger_condition", "N/A")
-            assoc_file = el.get("associated_file", "")
-            
-            if len(trigger) > 30:
-                trigger = trigger[:27] + "..."
-                
-            full_path = osPathJoin(vault_root, assoc_file)
-            if osPathExists(full_path):
-                status_str = f"{C_GREEN}GREEN [OK]{C_RESET}"
-            else:
-                status_str = f"{C_RED}RED [DRIFT]{C_RESET}"
-                all_ok = False
-                
-            type_label = category[:-1].upper()
-            print(header_format.format(name, type_label, trigger, status_str))
-
-    print("═"*75)
-    if all_ok:
-        print(f"✨ {C_GREEN}SYSTEM COHERENCE: All active control elements are verified.{C_RESET}")
-    else:
-        print(f"⚠️  {C_RED}SYSTEM ALERT: Component drift detected! Check missing files.{C_RESET}")
-    print("═"*75 + "\n")
-
-# -----------------------------------------------------------------------------------------------
 
 def archive_strat_files() -> None:
     """Moves STRAT-*.md files in 01-Strategic-Nexus into archive/ and rewrites wikilinks."""
@@ -169,81 +64,18 @@ def archive_strat_files() -> None:
 # -----------------------------------------------------------------------------------------------
 
 
-def setup_mcp(mode_choice: str) -> None:
-    """Configures MCP filesystem or obsidian_rag SSE servers across AI IDE/CLI JSON settings."""
-    setup_mcp_impl(vault_root_path=vault_root_path, mode_choice=mode_choice, get_config_fn=get_config)
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def run_preflight() -> bool:
-    """Runs the full preflight and brain health governance audit chain."""
-    return run_preflight_impl(
-        vault_root_path=vault_root_path,
-        script_dir=script_dir,
-        get_vault_python_fn=get_vault_python,
-    )
-
-
-def _check_single_repo(repo_info, exclusions):
-    """Worker function for parallel git status checks."""
-    return check_single_repo(repo_info, exclusions, logger)
-
-
-def check_session_health(mode_choice: str) -> None:
-    """Checks for uncommitted changes across the entire fleet and enforces mode rules."""
-    check_session_health_impl(vault_root_path=vault_root_path, mode_choice=mode_choice, logger=logger)
-
-
 def regenerate_agents() -> None:
     """Triggers the multi-AI agent converter to synchronize prompts."""
     regenerate_agents_impl()
 
 
-def _strip_frontmatter(text: str) -> str:
-    return strip_frontmatter(text)
-
-
-def generate_active_rituals(mode_choice: str) -> None:
-    """Combines global rituals, mode rituals, and strategic memory into ACTIVE-RITUALS.md."""
-    generate_active_rituals_impl(vault_root=vault_root, mode_choice=mode_choice, logger=logger)
+# -----------------------------------------------------------------------------------------------
 
 
 def unlock_core_kms() -> None:
     """Restores write permissions to 07-Core-KMS for audit updates."""
     unlock_core_kms_impl(vault_root=vault_root, logger=logger)
 
-
-def protect_core_kms() -> None:
-    """Sets 07-Core-KMS to read-only as an accidental-modification guardrail."""
-    protect_core_kms_impl(vault_root=vault_root, logger=logger)
-
-
-def check_rag_attached() -> bool:
-    """Returns True if the 09-RAG-Engine exists and a valid server entrypoint is available."""
-    return check_rag_attached_impl(vault_root_path=vault_root_path)
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def check_environment() -> bool:
-    """Verifies required Python environment packages."""
-    return check_environment_impl(get_vault_python_fn=get_vault_python)
-
-
-# -----------------------------------------------------------------------------------------------
-
-
-def ensure_background_services() -> None:
-    """Ensures web-interface and tele-remote services are running in the background."""
-    ensure_background_services_impl(
-        vault_root=vault_root,
-        get_config_fn=get_config,
-        log_session_event_fn=log_session_event,
-        logger=logger,
-    )
 
 # -----------------------------------------------------------------------------------------------
 

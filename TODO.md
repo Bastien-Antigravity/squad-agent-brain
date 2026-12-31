@@ -18,5 +18,5 @@ tags:
 - [x] Add gRPC SquadControl service on port 8087
 - [x] Add dynamic Telegram management interface
 - [x] Integrate PostgreSQL memory store with schema isolation (`08-Squad-Agent`)
-- [ ] Add end-to-end integration tests in `sandbox-testing`
-- [ ] Implement NATS JetStream event publishing for fleet state mutations
+- [x] Add end-to-end integration tests in `sandbox-testing`
+- [x] Implement NATS JetStream event publishing for fleet state mutations

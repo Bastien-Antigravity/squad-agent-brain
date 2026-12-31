@@ -259,17 +259,34 @@ class Sovereignty:
                 self.log_error(f"[{file_name}] Role definition missing mandatory [SCAN] telemetry block.")
 
     def validate_utc_mandate(self, content: str, file_name: str):
-        """Heuristic check for prohibited local time references."""
-        # Very basic check for common local time indicators if they aren't followed by 'UTC' or 'Z'
-        # This is a warning-only check as it can have false positives
+        """Heuristic check for prohibited local time references outside normative prohibition docs."""
+        clean_content = reSub(r'```.*?```', '', content, flags=reDotall)
+        clean_content = reSub(r'`[^`\n]+`', '', clean_content)
         local_time_patterns = [
-            r'\d{1,2}:\d{2} (AM|PM)(?!.*UTC)',
-            r'Local Time',
-            r'Heure locale'
+            r'\d{1,2}:\d{2}\s*(?:AM|PM)(?!.*UTC)',
+            r'\bLocal Time\b',
+            r'\bHeure locale\b',
         ]
-        for pattern in local_time_patterns:
-            if reSearch(pattern, content, reIgnorecase):
-                self.log_warning(f"[{file_name}] Potential 'Local Time' detected. Ensure UTC mandate is followed.")
+        prohibition_markers = (
+            r'\b(?:zero|no|never|prohibit\w*|forbid\w*|avoid|ambiguous|anti-pattern|mandate|ban(?:ned)?|naive)\b'
+        )
+        in_prohibited_list = False
+        for raw_line in clean_content.splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                in_prohibited_list = False
+                continue
+            if reSearch(prohibition_markers, raw_line, reIgnorecase):
+                if stripped.endswith(":"):
+                    in_prohibited_list = True
+                continue
+            if in_prohibited_list and raw_line[:1].isspace():
+                continue
+            in_prohibited_list = False
+            for pattern in local_time_patterns:
+                if reSearch(pattern, raw_line, reIgnorecase):
+                    self.log_warning(f"[{file_name}] Potential 'Local Time' detected. Ensure UTC mandate is followed.")
+                    return
 
     def validate_session_state(self, content: str, file_name: str):
         """Checks for Mission-ID in session states."""

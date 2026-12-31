@@ -44,19 +44,6 @@ setup_terminal()
 
 # -----------------------------------------------------------------------------------------------
 
-
-def get_current_branch(repo_path: pathPath) -> str:
-    try:
-        result = subprocessRun(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=repo_path, capture_output=True, text=True, check=True
-        )
-        return result.stdout.strip()
-    except Exception:
-        return ""
-
-# -----------------------------------------------------------------------------
-
 def confirm_step(prompt: str) -> bool:
     choice = input(f"   ❓ {prompt} [y/N]: ").strip().lower()
     return choice == 'y'

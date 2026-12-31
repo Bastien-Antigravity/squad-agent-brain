@@ -21,19 +21,26 @@ KEY PARAMETERS:
 - approval_md_path: Path to human review checklist.
 """
 
-import os
-import sys
-import re
-import json
-import yaml
-from pathlib import Path
-from datetime import datetime, timezone
-
 # Standard ecosystem bootstrap
 import src.bootstrap as bootstrap
+
+from datetime import datetime as dtDatetime, timezone as dtTimezone
+from json import dump as jsonDump, load as jsonLoad
+from os import makedirs as osMakedirs, walk as osWalk
+from pathlib import Path as pathPath
+from re import (
+    DOTALL as reDotall,
+    MULTILINE as reMultiline,
+    findall as reFindall,
+    search as reSearch,
+    sub as reSub,
+)
+from sys import argv as sysArgv, exit as sysExit
+from yaml import safe_load as yamlSafeLoad
+
 logger = bootstrap.logger
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 # Sync with RAG Engine's GLOBAL_EXCLUDES
 GLOBAL_EXCLUDES = {
@@ -45,9 +52,9 @@ GLOBAL_EXCLUDES = {
 
 # -----------------------------------------------------------------------------
 
-def _find_vault_root() -> Path:
+def _find_vault_root() -> pathPath:
     """Finds the obsidian-brain directory relative to the script."""
-    current = Path(__file__).resolve().parent
+    current = pathPath(__file__).resolve().parent
     for parent in [current] + list(current.parents):
         vault = parent / "obsidian-brain"
         if vault.is_dir():
@@ -56,9 +63,9 @@ def _find_vault_root() -> Path:
             return parent
     return current.parent.parent
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
-def is_ignored_by_firewall(path: Path, root_dir: Path) -> bool:
+def is_ignored_by_firewall(path: pathPath, root_dir: pathPath) -> bool:
     """Checks if a path is ignored by context firewalls (.aiignore etc) or carries the #ai/ignore tag."""
     try:
         current = path.resolve()
@@ -71,20 +78,22 @@ def is_ignored_by_firewall(path: Path, root_dir: Path) -> bool:
             if check_dir == root or check_dir.parent == check_dir:
                 break
             check_dir = check_dir.parent
-    except Exception:
-        pass
+    except OSError as exc:
+        logger.debug(f"JointAuditPurger : Firewall path walk skipped for {path}: {exc}")
 
-    try:
-        if path.is_file() and path.suffix == ".md":
-            with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+    if path.suffix == ".md":
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
                 head = f.read(1000)
-                if '#ai/ignore' in head:
+                if "#ai/ignore" in head:
                     return True
-    except Exception:
-        pass
+        except (FileNotFoundError, IsADirectoryError, PermissionError):
+            return False
+        except OSError as exc:
+            logger.debug(f"JointAuditPurger : Firewall header check skipped for {path}: {exc}")
     return False
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 def joint_audit() -> None:
     """Scans the vault for orphaned markdown files and records purge candidates."""
@@ -94,12 +103,12 @@ def joint_audit() -> None:
         return
 
     all_md_files = []
-    for r, d, fs in os.walk(root):
+    for r, d, fs in osWalk(root):
         # Prune excluded directories in-place
         d[:] = [dirname for dirname in d if dirname not in GLOBAL_EXCLUDES]
         
         # In-place directory ignore pruning
-        current_dir = Path(r)
+        current_dir = pathPath(r)
         is_dir_ignored = False
         for ignore_name in [".aiignore", ".geminiignore", ".mcpignore"]:
             if (current_dir / ignore_name).exists():
@@ -115,7 +124,6 @@ def joint_audit() -> None:
                 if not is_ignored_by_firewall(file_path, root):
                     all_md_files.append(file_path)
 
-    all_stems = {f.stem for f in all_md_files}
     linked_stems = set()
     
     for f in all_md_files:
@@ -123,9 +131,9 @@ def joint_audit() -> None:
             with open(f, 'r', encoding='utf-8', errors='ignore') as fh:
                 content = fh.read()
                 # Match Obsidian [[links]]
-                links = re.findall(r'\[\[([^|\]]+)(?:\|[^\]]*)?\]\]', content)
+                links = reFindall(r'\[\[([^|\]]+)(?:\|[^\]]*)?\]\]', content)
                 for l in links:
-                    linked_stems.add(Path(l).stem)
+                    linked_stems.add(pathPath(l).stem)
         except Exception:
             continue
 
@@ -171,18 +179,16 @@ def joint_audit() -> None:
     
     candidates_json_path = root / "00-AI-Orchestration" / "PURGE-CANDIDATES.json"
     try:
-        os.makedirs(candidates_json_path.parent, exist_ok=True)
+        osMakedirs(candidates_json_path.parent, exist_ok=True)
         # Only write files if candidates are found, otherwise cleanup old ones
         if potential_deletions:
             with open(candidates_json_path, "w", encoding="utf-8") as jf:
-                json.dump(potential_deletions, jf, indent=2)
+                jsonDump(potential_deletions, jf, indent=2)
             logger.info("JointAuditPurger : Saved candidates checklist to: {0}".format(candidates_json_path))
         else:
-            if candidates_json_path.exists():
-                os.remove(candidates_json_path)
+            candidates_json_path.unlink(missing_ok=True)
             approval_md_path = root / "00-AI-Orchestration" / "PURGE-APPROVAL-REQUEST.md"
-            if approval_md_path.exists():
-                os.remove(approval_md_path)
+            approval_md_path.unlink(missing_ok=True)
             logger.info("JointAuditPurger : No dark matter found. Vault is highly coherent.")
     except Exception as e:
         logger.error("JointAuditPurger : Error saving candidates JSON: {0}".format(e))
@@ -191,7 +197,7 @@ def joint_audit() -> None:
         for p in sorted(potential_deletions):
             logger.warning("JointAuditPurger : Candidate for deletion: {0}".format(p))
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 def generate_purge_approval_request() -> None:
     """Generates the Markdown approval checklist for human or agent review."""
@@ -201,13 +207,12 @@ def generate_purge_approval_request() -> None:
         return
 
     candidates_json_path = root / "00-AI-Orchestration" / "PURGE-CANDIDATES.json"
-    if not candidates_json_path.exists():
-        logger.error("JointAuditPurger : Candidates file {0} does not exist. Run joint_audit first.".format(candidates_json_path))
-        return
-
     try:
         with open(candidates_json_path, "r", encoding="utf-8") as jf:
-            candidates = json.load(jf)
+            candidates = jsonLoad(jf)
+    except FileNotFoundError:
+        logger.error("JointAuditPurger : Candidates file {0} does not exist. Run joint_audit first.".format(candidates_json_path))
+        return
     except Exception as e:
         logger.error("JointAuditPurger : Error reading candidates JSON: {0}".format(e))
         return
@@ -219,7 +224,7 @@ def generate_purge_approval_request() -> None:
     lines.append("microservice: obsidian-brain")
     lines.append("type: orchestration")
     lines.append("status: active")
-    lines.append("last-updated: {0}".format(datetime.now(timezone.utc).strftime('%Y-%m-%d')))
+    lines.append("last-updated: {0}".format(dtDatetime.now(dtTimezone.utc).strftime('%Y-%m-%d')))
     lines.append("tags:")
     lines.append("- '#service/obsidian-brain'")
     lines.append("- '#type/orchestration'")
@@ -233,7 +238,7 @@ def generate_purge_approval_request() -> None:
     lines.append("> Review the candidates below and toggle the checkbox to `[x] Keep` or `[x] Delete` to authorize action.")
     lines.append("")
     lines.append("## 📦 Scan Summary")
-    lines.append("- **Scan Date**: {0}".format(datetime.now(timezone.utc).strftime('%Y-%m-%d')))
+    lines.append("- **Scan Date**: {0}".format(dtDatetime.now(dtTimezone.utc).strftime('%Y-%m-%d')))
     lines.append("- **Total Candidates Found**: {0}".format(len(candidates)))
     lines.append("")
     lines.append("---")
@@ -248,33 +253,34 @@ def generate_purge_approval_request() -> None:
             summary = "No description available."
             tags = []
             
-            if full_path.exists():
-                try:
-                    with open(full_path, "r", encoding="utf-8", errors="ignore") as fh:
-                        content = fh.read()
-                        
-                    title_match = re.search(r"^#\s+(.*)$", content, re.MULTILINE)
-                    if title_match:
-                        title = title_match.group(1).strip()
-                        
-                    body_text = content
-                    if content.startswith("---"):
-                        fm_parts = content.split("---", 2)
-                        if len(fm_parts) >= 3:
-                            body_text = fm_parts[2]
-                            try:
-                                fm = yaml.safe_load(fm_parts[1])
-                                if isinstance(fm, dict):
-                                    tags = fm.get("tags", [])
-                            except Exception:
-                                pass
-                                
-                    clean_body = re.sub(r"[#*`>_\-\[\]]", " ", body_text).strip()
-                    clean_body = re.sub(r"\s+", " ", clean_body)
-                    if clean_body:
-                        summary = clean_body[:180] + "..." if len(clean_body) > 180 else clean_body
-                except Exception as e:
-                    summary = f"Error reading candidate: {e}"
+            try:
+                with open(full_path, "r", encoding="utf-8", errors="ignore") as fh:
+                    content = fh.read()
+
+                title_match = reSearch(r"^#\s+(.*)$", content, reMultiline)
+                if title_match:
+                    title = title_match.group(1).strip()
+
+                body_text = content
+                if content.startswith("---"):
+                    fm_parts = content.split("---", 2)
+                    if len(fm_parts) >= 3:
+                        body_text = fm_parts[2]
+                        try:
+                            fm = yamlSafeLoad(fm_parts[1])
+                            if isinstance(fm, dict):
+                                tags = fm.get("tags", [])
+                        except Exception as yaml_err:
+                            logger.debug(f"JointAuditPurger : Malformed YAML frontmatter in {rel_path}: {yaml_err}")
+
+                clean_body = reSub(r"[#*`>_\-\[\]]", " ", body_text).strip()
+                clean_body = reSub(r"\s+", " ", clean_body)
+                if clean_body:
+                    summary = clean_body[:180] + "..." if len(clean_body) > 180 else clean_body
+            except FileNotFoundError:
+                summary = "File no longer exists on disk."
+            except Exception as e:
+                summary = f"Error reading candidate: {e}"
             
             lines.append("### {0}. `{1}`".format(idx + 1, rel_path))
             lines.append("- **Document Title**: *{0}*".format(title))
@@ -291,14 +297,14 @@ def generate_purge_approval_request() -> None:
             lines.append("")
             
     try:
-        os.makedirs(target_md_path.parent, exist_ok=True)
+        osMakedirs(target_md_path.parent, exist_ok=True)
         with open(target_md_path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines))
         logger.info("JointAuditPurger : Generated Approval Request Checklist at: {0}".format(target_md_path))
     except Exception as e:
         logger.error("JointAuditPurger : Error generating approval request: {0}".format(e))
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 def execute_purge() -> None:
     """Reads the approval checklist and deletes files marked for deletion."""
@@ -308,18 +314,17 @@ def execute_purge() -> None:
         return
 
     approval_md_path = root / "00-AI-Orchestration" / "PURGE-APPROVAL-REQUEST.md"
-    if not approval_md_path.exists():
-        logger.error("JointAuditPurger : Approval checklist {0} does not exist.".format(approval_md_path))
-        return
-
     try:
         with open(approval_md_path, "r", encoding="utf-8") as f:
             content = f.read()
+    except FileNotFoundError:
+        logger.error("JointAuditPurger : Approval checklist {0} does not exist.".format(approval_md_path))
+        return
     except Exception as e:
         logger.error("JointAuditPurger : Error reading approval checklist: {0}".format(e))
         return
 
-    purge_blocks = re.findall(r"### \d+\. `([^`]+)`.*?\[\s*\]\s+\*\*Keep\*\*.*?\[[xX]\]\s+\*\*Delete\*\*", content, re.DOTALL)
+    purge_blocks = reFindall(r"### \d+\. `([^`]+)`.*?\[\s*\]\s+\*\*Keep\*\*.*?\[[xX]\]\s+\*\*Delete\*\*", content, reDotall)
     
     if not purge_blocks:
         logger.info("JointAuditPurger : No files marked for deletion in the checklist.")
@@ -329,49 +334,42 @@ def execute_purge() -> None:
     deleted_count = 0
     for rel_path in purge_blocks:
         full_path = root / rel_path
-        if full_path.exists():
-            try:
-                os.remove(full_path)
-                logger.info("JointAuditPurger : Deleted: {0}".format(rel_path))
-                deleted_count += 1
-            except Exception as e:
-                logger.error("JointAuditPurger : Failed to delete {0}: {1}".format(rel_path, e))
-        else:
+        try:
+            full_path.unlink()
+            logger.info("JointAuditPurger : Deleted: {0}".format(rel_path))
+            deleted_count += 1
+        except FileNotFoundError:
             logger.warning("JointAuditPurger : File already gone: {0}".format(rel_path))
+        except Exception as e:
+            logger.error("JointAuditPurger : Failed to delete {0}: {1}".format(rel_path, e))
 
     logger.info("JointAuditPurger : Purge complete. {0} files removed.".format(deleted_count))
     
     candidates_json_path = root / "00-AI-Orchestration" / "PURGE-CANDIDATES.json"
     try:
-        if approval_md_path.exists():
-            os.remove(approval_md_path)
-        if candidates_json_path.exists():
-            os.remove(candidates_json_path)
+        approval_md_path.unlink(missing_ok=True)
+        candidates_json_path.unlink(missing_ok=True)
         logger.info("JointAuditPurger : Cleanup: Removed checklist and candidates files.")
     except Exception as e:
         logger.error("JointAuditPurger : Error during cleanup: {0}".format(e))
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 def main():
-    if len(sys.argv) > 1:
-        if sys.argv[1] == "--ai-classify":
+    if len(sysArgv) > 1:
+        if sysArgv[1] == "--ai-classify":
             generate_purge_approval_request()
-        elif sys.argv[1] == "--execute":
+        elif sysArgv[1] == "--execute":
             execute_purge()
-        elif sys.argv[1] in ("--help", "-h"):
-            print("Usage: python joint_audit_purger.py [OPTION]")
-            print("Options:")
-            print("  (none)         Run scan and generate PURGE-CANDIDATES.json")
-            print("  --ai-classify  Generate PURGE-APPROVAL-REQUEST.md from candidates")
-            print("  --execute      Delete files marked with [x] Delete in the checklist")
+        elif sysArgv[1] in ("--help", "-h"):
+            logger.info("Usage: python joint_audit_purger.py [--ai-classify | --execute | --help]")
         else:
-            logger.error("JointAuditPurger : Unknown option: {0}".format(sys.argv[1]))
-            sys.exit(1)
+            logger.error("JointAuditPurger : Unknown option: {0}".format(sysArgv[1]))
+            sysExit(1)
     else:
         joint_audit()
 
-# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------
 
 if __name__ == "__main__":
     main()
